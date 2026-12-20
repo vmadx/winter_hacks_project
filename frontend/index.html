@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f2eb">
+    <meta name="description" content="A thoughtful winter laundry drying planner powered by your local weather.">
+    <title>WinterWasher — make the most of your wash day</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/styles.css">
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="WinterWasher home">
+        <span class="brand-mark" aria-hidden="true">w.</span>
+        <span>WinterWasher</span>
+      </a>
+      <div class="topbar-note"><span class="live-dot"></span> Your weather, thoughtfully considered</div>
+    </header>
+
+    <main class="page-shell">
+      <section class="intro">
+        <div class="eyebrow"><span class="eyebrow-line"></span> A little less guesswork</div>
+        <h1>Make the most<br>of your <em>wash day.</em></h1>
+        <p>Cold air, surprise drizzle, that one hoodie that never dries. Get a plan made for your laundry and your local weather.</p>
+        <div class="location-card">
+          <div class="location-icon" aria-hidden="true">⌖</div>
+          <div class="location-copy">
+            <strong id="location-title">Start with your local weather</strong>
+            <span id="location-detail">Your location is only used to check the forecast.</span>
+          </div>
+          <button class="button button-dark button-small" id="location-button" type="button">Use my location</button>
+        </div>
+      </section>
+
+      <section class="dashboard" aria-label="Laundry drying planner">
+        <div class="planner-column">
+          <form id="laundry-form">
+            <section class="panel laundry-panel">
+              <div class="section-heading">
+                <div>
+                  <div class="eyebrow">01 / Your load</div>
+                  <h2>What’s going in?</h2>
+                </div>
+                <span class="cycle-pill">One wash cycle</span>
+              </div>
+              <p class="section-hint">Add a count for anything in today’s wash.</p>
+              <div class="load-grid" id="load-fields"></div>
+              <div class="winter-divider">
+                <span>THE COZY, WINTER STUFF</span>
+                <span class="winter-note">GSM = fabric weight (g/m²); Count = number of items. Adjust the suggested GSM if you know it.</span>
+              </div>
+              <div class="winter-grid" id="winter-fields"></div>
+              <label class="field-label notes-label" for="load-notes">Anything else about this load? <span>Optional</span></label>
+              <textarea id="load-notes" rows="2" placeholder="e.g. 3 colourfast dark hoodies; one puffer jacket"></textarea>
+              <p class="field-help">We’ll flag extra items mentioned here so you can confirm them before changing your load.</p>
+            </section>
+
+            <section class="panel setup-panel">
+              <div class="section-heading">
+                <div>
+                  <div class="eyebrow">02 / Your setup</div>
+                  <h2>Where will it dry?</h2>
+                </div>
+              </div>
+              <div class="setup-grid">
+                <label class="field-label" for="balcony-direction">Balcony faces
+                  <select id="balcony-direction">
+                    <option value="N">North</option><option value="NE">North-east</option>
+                    <option value="E">East</option><option value="SE">South-east</option>
+                    <option value="S" selected>South</option><option value="SW">South-west</option>
+                    <option value="W">West</option><option value="NW">North-west</option>
+                  </select>
+                </label>
+                <label class="field-label" for="indoor-setup">Indoor backup
+                  <select id="indoor-setup">
+                    <option value="fan">Fan and open window</option>
+                    <option value="dehumidifier">Dehumidifier</option>
+                    <option value="heater">Near a heater</option>
+                    <option value="still">Closed room, no airflow</option>
+                  </select>
+                </label>
+              </div>
+              <div class="setup-grid optional-grid">
+                <label class="field-label" for="colour">Most of the load is
+                  <select id="colour">
+                    <option value="mixed">A mix of colours</option>
+                    <option value="white">White / light</option>
+                    <option value="dark">Dark</option>
+                    <option value="bright">Bright colours</option>
+                  </select>
+                </label>
+                <label class="check-label">
+                  <input id="colourfast" type="checkbox">
+                  <span>Dark items are colourfast</span>
+                </label>
+              </div>
+              <button class="button button-primary calculate-button" id="calculate-button" type="submit" disabled>
+                <span>Build my drying plan</span><span aria-hidden="true">↗</span>
+              </button>
+              <p class="form-error" id="form-error" role="alert" hidden></p>
+              <p class="privacy-note">Weather is fetched only after you share your location. No account needed.</p>
+            </section>
+          </form>
+
+          <section class="panel results-panel" id="results-panel" aria-live="polite" hidden>
+            <div class="section-heading result-heading">
+              <div>
+                <div class="eyebrow">YOUR DRYING PLAN</div>
+                <h2 id="verdict-title">Let’s make a plan.</h2>
+              </div>
+              <span class="verdict-badge" id="verdict-badge"></span>
+            </div>
+            <p class="result-summary" id="result-summary"></p>
+            <div class="metrics-grid">
+              <div class="metric-card"><span>Estimated dry time</span><strong id="drying-time">—</strong><small>for this whole load</small></div>
+              <div class="metric-card"><span>Best time to hang</span><strong id="best-window">—</strong><small id="window-quality">from your local forecast</small></div>
+              <div class="metric-card"><span>Bring it in by</span><strong id="bring-in-time">—</strong><small>before evening damp settles</small></div>
+            </div>
+            <div class="result-detail-grid">
+              <article class="detail-card">
+                <div class="detail-title"><span>↗</span> Outside → inside plan</div>
+                <p id="split-plan"></p>
+              </article>
+              <article class="detail-card weather-detail">
+                <div class="detail-title"><span>◌</span> Air &amp; conditions</div>
+                <p id="conditions"></p>
+              </article>
+            </div>
+            <div class="advice-list" id="advice-list"></div>
+            <div class="indoor-card">
+              <div><div class="detail-title">If the weather turns</div><p id="indoor-estimate"></p></div>
+              <span class="indoor-icon" aria-hidden="true">⌂</span>
+            </div>
+            <div class="planner-card">
+              <div class="planner-title-row">
+                <div><div class="detail-title">A better day for the big stuff?</div><p id="planner-caption">Your upcoming forecast, ranked for this load.</p></div>
+                <span class="planner-range" id="planner-range"></span>
+              </div>
+              <ol class="day-list" id="day-list"></ol>
+            </div>
+            <div class="reminder-row">
+              <div><strong>Need a nudge before sunset?</strong><span>We’ll remind you 45 minutes before sunset while this page is open.</span></div>
+              <button class="button button-outline button-small" id="reminder-button" type="button">Set reminder</button>
+            </div>
+          </section>
+        </div>
+
+        <aside class="chat-panel" aria-label="Laundry advice chat">
+          <div class="chat-head">
+            <div class="chat-avatar" aria-hidden="true"><span>ww</span><i></i></div>
+            <div><strong>Your laundry sidekick</strong><span id="chat-status">Here when you need me</span></div>
+            <span class="chat-more" aria-hidden="true">···</span>
+          </div>
+          <div class="chat-body" id="chat-messages" aria-live="polite">
+            <div class="chat-date">A FRESH START</div>
+            <div class="message assistant-message">
+              <p>Hi there! Tell me what you’re washing and I’ll help you make the most of the weather. First, let’s check your local forecast.</p>
+              <span class="message-time">WinterWasher</span>
+            </div>
+            <div class="suggestion-chips">
+              <button type="button" class="suggestion-chip" data-question="What should I know about drying clothes in winter?">Winter drying tips</button>
+              <button type="button" class="suggestion-chip" data-question="How does the weather affect drying today?">Today’s conditions</button>
+            </div>
+          </div>
+          <form class="chat-compose" id="chat-form">
+            <label class="visually-hidden" for="chat-input">Ask WinterWasher a question</label>
+            <input id="chat-input" type="text" placeholder="Ask me anything…" autocomplete="off">
+            <button type="submit" id="chat-send" aria-label="Send message">↑</button>
+          </form>
+          <div class="chat-foot"><span class="sparkle">✳</span> Thoughtful advice, powered by your forecast</div>
+        </aside>
+      </section>
+      <footer class="page-footer"><span>Made for the in-between seasons.</span><span>Forecast by Open-Meteo · Estimates are for guidance</span></footer>
+    </main>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>
