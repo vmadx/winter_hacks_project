@@ -43,20 +43,23 @@
               <div class="section-heading">
                 <div>
                   <div class="eyebrow">01 / Your load</div>
-                  <h2>What’s going in?</h2>
+                  <h2>What’s the bulkiest or thickest item going in?</h2>
                 </div>
-                <span class="cycle-pill">One wash cycle</span>
               </div>
-              <p class="section-hint">Add a count for anything in today’s wash.</p>
-              <div class="load-grid" id="load-fields"></div>
-              <div class="winter-divider">
-                <span>THE COZY, WINTER STUFF</span>
-                <span class="winter-note">GSM = fabric weight (g/m²); Count = number of items. Adjust the suggested GSM if you know it.</span>
+              <p class="section-hint">Choose the slowest-drying item in the wash. We use it as a guide for the load, so there’s no need to count every garment.</p>
+              <div class="garment-grid" id="garment-options" role="radiogroup" aria-label="Thickest item in the wash"></div>
+              <div class="custom-item-fields" id="custom-item-fields" hidden>
+                <label class="field-label" for="custom-item-name">Item name
+                  <input id="custom-item-name" type="text" maxlength="60" placeholder="e.g. Razai or duvet" disabled>
+                </label>
+                <label class="field-label" for="custom-item-thickness">Fabric thickness (mm)
+                  <input id="custom-item-thickness" type="number" min="0.1" max="20" step="0.1" placeholder="e.g. 4" inputmode="decimal" disabled>
+                </label>
+                <label class="field-label" for="custom-item-gsm">GSM (optional)
+                  <input id="custom-item-gsm" type="number" min="0" max="1000" step="10" value="0" inputmode="numeric" disabled>
+                </label>
+                <p class="field-help">GSM is optional. Leave it at 0 if you don’t know it; the estimate will use a general 350 GSM assumption.</p>
               </div>
-              <div class="winter-grid" id="winter-fields"></div>
-              <label class="field-label notes-label" for="load-notes">Anything else about this load? <span>Optional</span></label>
-              <textarea id="load-notes" rows="2" placeholder="e.g. 3 colourfast dark hoodies; one puffer jacket"></textarea>
-              <p class="field-help">We’ll flag extra items mentioned here so you can confirm them before changing your load.</p>
             </section>
 
             <section class="panel setup-panel">
@@ -98,6 +101,14 @@
                   <span>Dark items are colourfast</span>
                 </label>
               </div>
+              <div class="hang-time-row">
+                <label class="field-label" for="hang-time">When will you hang the laundry?</label>
+                <div class="hang-time-controls">
+                  <input id="hang-time" type="datetime-local" step="900" required>
+                  <button class="button button-outline button-small" id="hang-now" type="button">Now</button>
+                </div>
+                <p class="field-help">Times use <span id="hang-time-zone">your forecast location</span>. The estimate includes overnight conditions.</p>
+              </div>
               <button class="button button-primary calculate-button" id="calculate-button" type="submit" disabled>
                 <span>Build my drying plan</span><span aria-hidden="true">↗</span>
               </button>
@@ -116,7 +127,8 @@
             </div>
             <p class="result-summary" id="result-summary"></p>
             <div class="metrics-grid">
-              <div class="metric-card"><span>Estimated dry time</span><strong id="drying-time">—</strong><small>for this whole load</small></div>
+              <div class="metric-card"><span>Estimated dry time</span><strong id="drying-time">—</strong><small>guided by the thickest item</small></div>
+              <div class="metric-card"><span>Expected dry by</span><strong id="estimated-finish">—</strong><small id="finish-note">from your selected hang time</small></div>
               <div class="metric-card"><span>Best time to hang</span><strong id="best-window">—</strong><small id="window-quality">from your local forecast</small></div>
               <div class="metric-card"><span>Bring it in by</span><strong id="bring-in-time">—</strong><small>before evening damp settles</small></div>
             </div>
@@ -149,7 +161,27 @@
           </section>
         </div>
 
-        <aside class="chat-panel" aria-label="Laundry advice chat">
+        <aside class="side-column" aria-label="Today's weather fit check and laundry advice">
+          <section class="panel fit-check-panel" aria-labelledby="fit-check-title">
+            <div class="fit-check-heading">
+              <div>
+                <div class="eyebrow">WEATHER, WORN WELL</div>
+                <h2 id="fit-check-title">Today’s fit check</h2>
+              </div>
+              <span class="fit-check-icon" aria-hidden="true">✳</span>
+            </div>
+            <p class="fit-check-suggestion" id="fit-check-suggestion">Share your local forecast for a weather-aware outfit suggestion.</p>
+            <div class="fit-check-telemetry" id="fit-check-telemetry" hidden></div>
+            <form class="profile-form" id="user-profile-form">
+              <label class="field-label" for="user-job">What do you do? <span>optional</span>
+                <input id="user-job" type="text" maxlength="120" placeholder="e.g. field work, office, student">
+              </label>
+              <p class="field-help">Add your work or typical day so suggestions fit your routine. Saved only in this browser.</p>
+              <button class="button button-outline button-small" id="fit-check-button" type="submit" disabled>Update fit check</button>
+            </form>
+            <p class="fit-check-status" id="fit-check-status" role="status">Waiting for local weather.</p>
+          </section>
+          <div class="chat-panel">
           <div class="chat-head">
             <div class="chat-avatar" aria-hidden="true"><span>ww</span><i></i></div>
             <div><strong>Your laundry sidekick</strong><span id="chat-status">Here when you need me</span></div>
@@ -172,6 +204,7 @@
             <button type="submit" id="chat-send" aria-label="Send message">↑</button>
           </form>
           <div class="chat-foot"><span class="sparkle">✳</span> Thoughtful advice, powered by your forecast</div>
+          </div>
         </aside>
       </section>
       <footer class="page-footer"><span>Made for the in-between seasons.</span><span>Forecast by Open-Meteo · Estimates are for guidance</span></footer>

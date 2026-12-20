@@ -1,6 +1,6 @@
 # WinterWasher
 
-A location-aware laundry drying planner. It combines the Open-Meteo forecast with a deterministic Python drying model, then provides a best drying window, outdoor/indoor split, weather and winter advice, and a 7- or 14-day wash-day planner. The chat is useful without an LLM; optionally enable Amazon Bedrock through Strands for friendly phrasing of the same deterministic advice.
+A location-aware laundry drying planner. It combines the Open-Meteo forecast with a deterministic Python drying model, then provides a best drying window, outdoor/indoor split, weather and winter advice, hourly moisture contributions, and a 7- or 14-day wash-day planner. Chat can use a Strands agent backed by Amazon Bedrock; its instructions are in `backend/instructions.txt` and it can call the planner for load-specific answers.
 
 ## Run locally
 
@@ -10,7 +10,27 @@ Requires Python 3.10+.
 python backend/local_server.py
 ```
 
-Open [http://localhost:8000](http://localhost:8000). Allow location access and use HTTPS in hosted deployments (localhost is considered a secure context by modern browsers). No local Python packages are needed for the deterministic planner. To try the optional Strands/Bedrock phrasing locally, install `backend/requirements.txt` and configure AWS credentials plus `BEDROCK_MODEL_ID`.
+Open [http://localhost:8000](http://localhost:8000). Allow location access and use HTTPS in hosted deployments (localhost is considered a secure context by modern browsers). The deterministic planner needs no third-party Python packages. To use the Strands agent locally, first:
+
+1. Install the agent dependency:
+
+   ```powershell
+   python -m pip install -r backend/requirements.txt
+   ```
+
+2. In Amazon Bedrock in `ap-south-1`, enable access to **Amazon Nova Micro** (`amazon.nova-micro-v1:0`). The AWS account needs model access; there is no separate API key.
+3. Configure local AWS credentials with permission to invoke that model, then start the server with:
+
+   ```powershell
+   $env:AWS_PROFILE = "winterwasher"
+   $env:AWS_DEFAULT_REGION = "ap-south-1"
+   $env:BEDROCK_MODEL_ID = "amazon.nova-micro-v1:0"
+   python backend/local_server.py
+   ```
+
+   Use your own configured profile name if it is not `winterwasher`. Restart the server after changing these variables. Without `BEDROCK_MODEL_ID`, chat uses a small deterministic plan summary; Bedrock configuration or invocation errors are returned rather than silently presented as AI answers.
+
+The backend is split into three focused modules: `backend/app.py` handles HTTP requests, `backend/planner.py` calculates drying plans, and `backend/assistant.py` manages the Strands agent and conversation context.
 
 Run backend tests:
 
@@ -29,7 +49,7 @@ sam build --use-container
 sam deploy --guided
 ```
 
-Choose a stack name and region when prompted. The template creates a CloudFront distribution and a public, unauthenticated API; keep the stack's IAM permissions and AWS account policies appropriately scoped. The optional `BedrockModelId` parameter defaults to blank, which keeps chatbot responses deterministic. To enable LLM phrasing, choose a Bedrock model available in the deployment region, pass its model ID during guided deployment, and ensure the account has model access. The template grants the Lambda Bedrock invoke actions; review the model resource scope before production use.
+Choose a stack name and region when prompted. The template creates a CloudFront distribution and a public, unauthenticated API; keep the stack's IAM permissions and AWS account policies appropriately scoped. The `BedrockModelId` parameter defaults to `amazon.nova-micro-v1:0`, and the Lambda role is scoped to that model in the stack's region. Enable Nova Micro model access in that region before using chat; choose another model and pass its model ID if Nova Micro is unavailable to your account.
 
 After deployment, publish the static files to the output `WebsiteBucket`:
 
@@ -47,10 +67,15 @@ aws cloudfront create-invalidation --distribution-id $distribution --paths "/*"
 
 The weather is fetched from the browser using Open-Meteo's public Forecast and Air Quality APIs. Location is requested only after the user presses **Use my location**; after consent, coordinates are stored in that browser's local storage so a page refresh can restore the forecast. Browser notifications for the sunset reminder work only while the page is open and the user grants permission. Estimates are directional, not a guarantee: garment area, washer spin, rack spacing, and building ventilation all affect actual drying time.
 
+The planner asks for the load's thickest item as a proxy instead of counting every garment. For an unlisted item, enter its name and thickness; GSM is optional, and `0` means unknown (the estimate then uses a general 350 GSM assumption). Choose when you plan to hang the laundry in the forecast location's local time. The dry-by estimate accumulates hourly forecast conditions from that time, including overnight, and reports a finish date/time when it falls within the forecast.
+
+The right-column fit check uses hourly temperature, overnight low, rain and wind telemetry to suggest practical layers. The optional workday description is saved in browser local storage and sent with fit-check/chat requests so the assistant can tailor advice; it is not persisted by the API. Bedrock generates the personalized suggestion when configured, and the fit-check endpoint returns an explicitly labeled forecast-only suggestion when no model is configured or available.
+
 ## API
 
 - `GET /api/health`
 - `POST /api/calculate` with `{ "weather": <Open-Meteo forecast plus air_quality>, "load": <form values> }`
-- `POST /api/chat` with `{ "message": "...", "weather": ..., "load": ..., "result": ... }`
+- `POST /api/fit-check` with `{ "weather": <Open-Meteo forecast plus air_quality>, "user_profile": { "job": "..." }, "local_now": "YYYY-MM-DDTHH:mm" }`
+- `POST /api/chat` with `{ "message": "...", "weather": ..., "load": ..., "result": ..., "history": [...], "user_profile": { "job": "..." }, "local_now": "YYYY-MM-DDTHH:mm" }`
 
-The model uses vapour-pressure deficit, surface pressure, temperature, wind, balcony-facing direction, cloud, precipitation, fabric retention and indoor setup. Forecast and AQI data are user-provided request inputs; the API does not persist them.
+For `/api/calculate`, `load` includes `thickest_item` (`key`, `label`, `thickness_mm`, optional `gsm`), `hang_at` as a forecast-local `YYYY-MM-DDTHH:mm` value, and the setup fields. A custom GSM of `0` means unknown and applies the documented general assumption. The planner uses vapour-pressure deficit, surface pressure, temperature, wind, balcony-facing direction, cloud, precipitation, fabric retention and indoor setup. Indoor humidity is not measured; indoor drying estimates use forecast relative humidity as a proxy and are directional, not guarantees. Forecast and AQI data are request inputs; the API does not persist them.

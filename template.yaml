@@ -1,12 +1,12 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: WinterWasher static site and deterministic drying planner API
+Description: WinterWasher static site, drying planner API, and Bedrock chat agent
 
 Parameters:
   BedrockModelId:
     Type: String
-    Default: ""
-    Description: Optional Bedrock model ID for Strands phrasing. Leave blank for deterministic chat.
+    Default: amazon.nova-micro-v1:0
+    Description: Bedrock model ID used by the Strands chat agent; model access must be enabled in this Region.
 
 Globals:
   Function:
@@ -46,7 +46,8 @@ Resources:
               Action:
                 - bedrock:InvokeModel
                 - bedrock:InvokeModelWithResponseStream
-              Resource: "*"
+              Resource:
+                - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}"
       Environment:
         Variables:
           BEDROCK_MODEL_ID: !Ref BedrockModelId
@@ -69,8 +70,8 @@ Resources:
             ApiId: !Ref WinterWasherApi
             Path: /api/health
             Method: GET
-      Metadata:
-        BuildMethod: python3.12
+    Metadata:
+      BuildMethod: python3.12
 
   SiteBucket:
     Type: AWS::S3::Bucket
@@ -148,8 +149,8 @@ Resources:
         Restrictions:
           GeoRestriction:
             RestrictionType: none
-      DependsOn:
-        - PlannerFunction
+    DependsOn:
+      - PlannerFunction
 
   SiteBucketPolicy:
     Type: AWS::S3::BucketPolicy

@@ -1,11 +1,16 @@
 import json
+import os
 import sys
+import types
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 import app
+import assistant
+import planner
 
 
 def forecast(hours=24, temperature=8, humidity=55, dew_point=0, rain=0, uv=3, days=1):
@@ -50,12 +55,17 @@ def forecast(hours=24, temperature=8, humidity=55, dew_point=0, rain=0, uv=3, da
 
 
 class DryingPlanTests(unittest.TestCase):
+    def setUp(self):
+        self.bedrock_env = patch.dict(os.environ, {"BEDROCK_MODEL_ID": ""})
+        self.bedrock_env.start()
+        self.addCleanup(self.bedrock_env.stop)
+
     def test_requires_at_least_one_item(self):
         with self.assertRaisesRegex(ValueError, "at least one"):
-            app._build_result(forecast(), {"regular": {}, "winter": {}})
+            planner._build_result(forecast(), {"regular": {}, "winter": {}})
 
     def test_plan_contains_window_and_indoor_fallback(self):
-        result = app._build_result(
+        result = planner._build_result(
             forecast(), {"regular": {"tops": 3, "towels": 1}, "winter": {}, "balcony_direction": "S"}
         )
         self.assertIn(result["verdict"]["type"], {"outside", "split", "indoor"})
@@ -68,7 +78,7 @@ class DryingPlanTests(unittest.TestCase):
     def test_best_window_waits_for_morning_dew_and_ends_before_bring_in(self):
         weather = forecast()
         weather["daily"]["sunset"] = ["2026-12-20T14:00"]
-        result = app._build_result(
+        result = planner._build_result(
             weather, {"regular": {"tops": 2}, "winter": {}, "balcony_direction": "S"}
         )
         start = datetime.fromisoformat(result["best_window"]["start"])
@@ -81,95 +91,190 @@ class DryingPlanTests(unittest.TestCase):
         weather["air_quality"]["hourly"]["us_aqi"] = [
             145
         ] * len(weather["air_quality"]["hourly"]["time"])
-        result = app._build_result(
+        result = planner._build_result(
             weather, {"regular": {"tops": 2}, "winter": {}, "balcony_direction": "S"}
         )
         self.assertEqual(result["verdict"]["type"], "indoor")
         self.assertTrue(any("AQI 145" in tip for tip in result["advice"]))
 
+    def test_humid_warm_outdoor_forecast_does_not_saturate_indoor_estimate(self):
+        weather = forecast(temperature=27, humidity=75, dew_point=22)
+        weather["air_quality"]["hourly"]["us_aqi"] = [
+            145
+        ] * len(weather["air_quality"]["hourly"]["time"])
+        result = planner._build_result(weather, {
+            "regular": {"tops": 1},
+            "winter": {},
+            "indoor_setup": "still",
+        })
+
+        self.assertEqual(result["hourly_plan"]["mode"], "indoor")
+        self.assertFalse(result["indoor_estimate_capped"])
+        self.assertLess(result["indoor_estimate_hours"], 72)
+        self.assertEqual(len(result["hourly_plan"]["hours"]), 24)
+        contributions = [hour["contribution_g"] for hour in result["hourly_plan"]["hours"]]
+        self.assertGreater(sum(contributions), 0)
+        self.assertEqual(
+            result["hourly_plan"]["hours"][-1]["cumulative_percent"],
+            result["hourly_plan"]["progress_percent"],
+        )
+        self.assertIn("humidity is used as a proxy", result["indoor_assumption"])
+
     def test_thick_cloud_recommends_indoor_drying(self):
         weather = forecast()
         weather["hourly"]["cloud_cover"] = [98] * 24
-        result = app._build_result(
+        result = planner._build_result(
             weather, {"regular": {"tops": 2}, "winter": {}, "balcony_direction": "S"}
         )
         self.assertEqual(result["verdict"]["type"], "indoor")
         self.assertTrue(any("Thick cloud" in tip for tip in result["advice"]))
 
     def test_bedsheets_get_fourteen_day_planner(self):
-        result = app._build_result(
+        result = planner._build_result(
             forecast(), {"regular": {"bedsheets": 1}, "winter": {}, "balcony_direction": "S"}
         )
         self.assertEqual(result["planner"]["days"], 14)
 
-    def test_bedsheet_chat_leads_with_best_day_and_uses_sheet_only_estimate(self):
-        response = app.lambda_handler({
-            "rawPath": "/api/chat",
-            "requestContext": {"http": {"method": "POST"}},
-            "body": json.dumps({
-                "message": "What's the best day to dry 10 bedsheets?",
-                "weather": forecast(days=15),
-                "load": {
-                    "regular": {"tops": 10, "bedsheets": 0},
-                    "winter": {},
-                    "notes": "There are 3 hoodies too",
-                    "balcony_direction": "S",
-                    "indoor_setup": "fan",
-                },
-                "result": {"planner": {"days": 7, "recommendations": []}},
-            }),
-        }, None)
-        reply = json.loads(response["body"])["reply"]
-        self.assertTrue(reply.startswith("I compared 14 full upcoming forecast days"))
-        self.assertIn("The top-ranked day for 10 bedsheets is", reply)
-        self.assertIn("UV index", reply)
-        self.assertIn("forecast high", reply)
-        self.assertIn("rain chance", reply)
-        self.assertIn("for 10 bedsheets", reply)
-        self.assertEqual(json.loads(response["body"])["mode"], "deterministic")
-        recommendations = app._build_result(
-            forecast(days=15), {
-                "regular": {"bedsheets": 1},
-                "winter": {},
-                "balcony_direction": "S",
-            }
-        )["planner"]["recommendations"]
-        self.assertIn("I compared 14 full upcoming forecast days", reply)
-        self.assertIn(recommendations[0]["label"], reply)
-        self.assertIn(recommendations[1]["label"], reply)
-
-    def test_bedsheet_chat_without_weather_explains_location_requirement(self):
-        reply = app._rule_based_reply(
-            "When should I wash my bedsheets?",
-            {},
-            None,
-        )
-        self.assertIn("14-day forecast", reply)
-        self.assertIn("Use my location", reply)
-
-    def test_chat_answers_other_prompts_with_forecast_basis(self):
-        weather = forecast(days=15, temperature=12, uv=5)
-        load = {
-            "regular": {"tops": 2},
-            "winter": {},
-            "balcony_direction": "S",
-            "indoor_setup": "fan",
-        }
+    def test_chat_without_model_uses_labeled_deterministic_plan_fallback(self):
         response = app.lambda_handler({
             "rawPath": "/api/chat",
             "requestContext": {"http": {"method": "POST"}},
             "body": json.dumps({
                 "message": "Can I dry a jacket today?",
-                "weather": weather,
-                "load": load,
+                "weather": forecast(days=15, temperature=12, uv=5),
+                "load": {"regular": {"tops": 2}, "winter": {}, "indoor_setup": "fan"},
             }),
         }, None)
-        reply = json.loads(response["body"])["reply"]
-        self.assertIn("For a thick jacket", reply)
-        self.assertIn("Forecast basis: I used your local weather forecast", reply)
-        self.assertIn("high of 15°C", reply)
-        self.assertIn("UV index 5", reply)
-        self.assertIn("7 full upcoming days", reply)
+        body = json.loads(response["body"])
+        self.assertEqual(body["mode"], "deterministic")
+        self.assertIn("For the load currently selected", body["reply"])
+        self.assertIn("forecast high 15°C", body["reply"])
+        self.assertIn("indoor conditions are approximate", body["reply"])
+
+    def test_chat_without_weather_identifies_missing_forecast(self):
+        response = app.lambda_handler({
+            "rawPath": "/api/chat",
+            "requestContext": {"http": {"method": "POST"}},
+            "body": json.dumps({"message": "When should I dry my bedsheets?"}),
+        }, None)
+        self.assertIn("Load your local forecast", json.loads(response["body"])["reply"])
+
+    def test_agent_receives_instructions_forecast_and_conversation_history(self):
+        weather = forecast(days=2)
+        history = [{"role": "user", "content": "What about sheets?"}]
+        fake_agent = object()
+        with patch.dict(os.environ, {"BEDROCK_MODEL_ID": "amazon.nova-micro-v1:0"}):
+            with patch.object(assistant, "_create_agent", return_value=fake_agent) as create_agent:
+                with patch.object(assistant, "_invoke_agent", return_value="Bedrock answer") as invoke:
+                    reply, mode = assistant.generate_reply(
+                        "Which day is best?", {"regular": {"bedsheets": 1}},
+                        None, weather, history, {"job": "field work"}, "2026-12-20T08:00",
+                    )
+
+        self.assertEqual((reply, mode), ("Bedrock answer", "bedrock"))
+        instructions = create_agent.call_args.args[1]
+        self.assertIn("Answer the user's actual question directly", instructions)
+        context = json.loads(invoke.call_args.args[1].split("\n", 1)[1])
+        self.assertEqual(context["conversation_history"], history)
+        self.assertEqual(context["latest_message"], "Which day is best?")
+        self.assertEqual(context["user_profile"], {"job": "field work"})
+        self.assertEqual(context["forecast_local_now"], "2026-12-20T08:00")
+        self.assertEqual(context["forecast"]["today"], "2026-12-20")
+
+    def test_fit_check_uses_day_and_overnight_telemetry_with_workday_profile(self):
+        weather = forecast(days=2, temperature=20, rain=20)
+        for index, timestamp in enumerate(weather["hourly"]["time"]):
+            date, hour = timestamp[:10], int(timestamp[11:13])
+            if date == "2026-12-20" and hour >= 18:
+                weather["hourly"]["temperature_2m"][index] = 14
+            elif date == "2026-12-21" and hour <= 6:
+                weather["hourly"]["temperature_2m"][index] = 10
+        response = app.lambda_handler({
+            "rawPath": "/api/fit-check",
+            "requestContext": {"http": {"method": "POST"}},
+            "body": json.dumps({
+                "weather": weather,
+                "user_profile": {"job": "field work"},
+                "local_now": "2026-12-20T08:30",
+            }),
+        }, None)
+        body = json.loads(response["body"])
+
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(body["mode"], "deterministic")
+        self.assertEqual(body["telemetry"]["overnight_low_c"], 10)
+        self.assertIn("field or outdoor work", body["reply"])
+        self.assertIn("feel cold easily", body["reply"])
+        self.assertIn("Forecast-only", body["notice"])
+
+    def test_chat_wardrobe_answer_uses_fit_check_and_job_profile(self):
+        reply, mode = assistant.generate_reply(
+            "Will it get cold tonight; should I carry a scarf?",
+            {}, None, forecast(days=2, temperature=20),
+            user_profile={"job": "field work"},
+            local_now="2026-12-20T08:30",
+        )
+
+        self.assertEqual(mode, "deterministic")
+        self.assertIn("field or outdoor work", reply)
+        self.assertIn("scarf", reply)
+
+    def test_fit_check_passes_profile_and_telemetry_to_bedrock(self):
+        fake_agent = object()
+        weather = forecast(days=2, temperature=14)
+        with patch.dict(os.environ, {"BEDROCK_MODEL_ID": "amazon.nova-micro-v1:0"}):
+            with patch.object(assistant, "_create_agent", return_value=fake_agent) as create_agent:
+                with patch.object(assistant, "_invoke_agent", return_value="Carry a light layer.") as invoke:
+                    reply, mode, telemetry, notice = assistant.generate_fit_check(
+                        weather, {"job": "office work"}, "2026-12-20T08:00",
+                    )
+
+        self.assertEqual((reply, mode), ("Carry a light layer.", "bedrock"))
+        self.assertEqual(telemetry["local_time"], "08:00")
+        self.assertFalse(create_agent.call_args.kwargs["include_drying_tool"])
+        context = json.loads(invoke.call_args.args[1].split("\n", 1)[1])
+        self.assertEqual(context["user_profile"], {"job": "office work"})
+        self.assertEqual(context["forecast_telemetry"]["local_date"], "2026-12-20")
+        self.assertIn("grounded", notice)
+
+    def test_fit_check_exposes_forecast_only_fallback_when_bedrock_fails(self):
+        with patch.dict(os.environ, {"BEDROCK_MODEL_ID": "amazon.nova-micro-v1:0"}):
+            with patch.object(assistant, "_create_agent", return_value=object()):
+                with patch.object(
+                    assistant, "_invoke_agent", side_effect=assistant.BedrockInvocationError("model unavailable")
+                ):
+                    reply, mode, _, notice = assistant.generate_fit_check(
+                        forecast(temperature=12), {}, "2026-12-20T08:00",
+                    )
+
+        self.assertIn("light jacket", reply)
+        self.assertEqual(mode, "deterministic_fallback")
+        self.assertIn("AI fit check unavailable", notice)
+
+    def test_agent_plan_tool_calculates_for_the_requested_load(self):
+        captured = {}
+
+        def fake_agent(**kwargs):
+            captured.update(kwargs)
+            return kwargs
+
+        strands = types.ModuleType("strands")
+        strands.Agent = fake_agent
+        strands.tool = lambda function: function
+        strands_models = types.ModuleType("strands.models")
+        strands_models.BedrockModel = lambda **kwargs: kwargs
+        with patch.dict(sys.modules, {"strands": strands, "strands.models": strands_models}):
+            assistant._create_agent("test-model", "test instructions", forecast(days=15))
+
+        self.assertEqual(captured["system_prompt"], "test instructions")
+        self.assertEqual(len(captured["tools"]), 1)
+        plan = captured["tools"][0]({
+            "regular": {"bedsheets": 1},
+            "winter": {},
+            "balcony_direction": "S",
+        })
+        self.assertEqual(plan["recommendations"][0]["date"], "2026-12-21")
+        self.assertIn("hourly_plan", plan)
 
     def test_chat_with_forecast_but_no_load_still_explains_available_data(self):
         response = app.lambda_handler({
@@ -182,42 +287,113 @@ class DryingPlanTests(unittest.TestCase):
             }),
         }, None)
         reply = json.loads(response["body"])["reply"]
-        self.assertIn("local forecast loaded", reply)
-        self.assertIn("Forecast basis:", reply)
-        self.assertIn("high of 15°C", reply)
+        self.assertIn("forecast data", reply)
+        self.assertIn("general fabric-care questions", reply)
 
     def test_fifteen_day_forecast_provides_fourteen_full_future_days(self):
-        result = app._build_result(
+        result = planner._build_result(
             forecast(days=15), {"regular": {"bedsheets": 1}, "winter": {}, "balcony_direction": "S"}
         )
         self.assertEqual(len(result["planner"]["recommendations"]), 14)
         self.assertIn("UV", result["planner"]["recommendations"][0]["conditions"])
         self.assertIsNotNone(result["planner"]["recommendations"][0]["temperature_high_c"])
 
+    def test_unknown_custom_gsm_uses_labeled_general_assumption(self):
+        profile = planner._load_profile({
+            "thickest_item": {
+                "key": "other", "label": "Wool rug", "thickness_mm": 4, "gsm": 0,
+            }
+        })
+
+        self.assertEqual(profile["thickest_item"]["gsm"], 0)
+        self.assertEqual(profile["thickest_item"]["gsm_assumption"], 350)
+        self.assertAlmostEqual(profile["water_g"], 350 * 0.7 * 4 / 2)
+
+    def test_hang_time_estimate_crosses_night_and_reports_local_finish_date(self):
+        weather = forecast(days=15, temperature=25, humidity=20, dew_point=10)
+        result = planner._build_result(weather, {
+            "thickest_item": {
+                "key": "other", "label": "Razai", "thickness_mm": 2, "gsm": 0,
+            },
+            "hang_at": "2026-12-20T23:30",
+            "balcony_direction": "S",
+        })
+
+        finish = datetime.fromisoformat(result["estimated_finish_at"])
+        self.assertGreater(finish, datetime.fromisoformat("2026-12-20T23:30"))
+        self.assertGreater(finish.date(), datetime.fromisoformat("2026-12-20").date())
+        self.assertIn(f"{finish.strftime('%a, %b')} {finish.day}", result["estimated_finish_label"])
+        self.assertFalse(result["estimated_hours_capped"])
+
+    def test_high_nighttime_humidity_delays_the_finish_estimate(self):
+        dry_night = forecast(days=15, temperature=25, humidity=20, dew_point=10)
+        humid_night = forecast(days=15, temperature=25, humidity=20, dew_point=10)
+        for index, timestamp in enumerate(humid_night["hourly"]["time"]):
+            hour = int(timestamp[11:13])
+            if hour >= 22 or hour < 6:
+                humid_night["hourly"]["relative_humidity_2m"][index] = 100
+        load = {
+            "thickest_item": {
+                "key": "other", "label": "Razai", "thickness_mm": 2, "gsm": 0,
+            },
+            "hang_at": "2026-12-20T22:00",
+            "balcony_direction": "S",
+        }
+
+        dry_finish = datetime.fromisoformat(
+            planner._build_result(dry_night, load)["estimated_finish_at"]
+        )
+        humid_finish = datetime.fromisoformat(
+            planner._build_result(humid_night, load)["estimated_finish_at"]
+        )
+        self.assertGreater(humid_finish, dry_finish)
+
+    def test_recommendations_are_chronological_and_always_state_aqi(self):
+        weather = forecast(days=8)
+        weather["air_quality"]["hourly"]["us_aqi"] = [
+            None
+        ] * len(weather["air_quality"]["hourly"]["time"])
+        result = planner._build_result(weather, {
+            "regular": {"tops": 1}, "winter": {}, "balcony_direction": "S",
+        })
+        recommendations = result["planner"]["recommendations"]
+
+        dates = [day["date"] for day in recommendations]
+        self.assertEqual(dates, sorted(dates))
+        self.assertTrue(all("AQI unavailable" in day["conditions"] for day in recommendations))
+        self.assertEqual(sum(day["is_best_day"] for day in recommendations), 1)
+
+    def test_hang_time_outside_forecast_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "within the available hourly forecast"):
+            planner._build_result(forecast(hours=10), {
+                "thickest_item": {
+                    "key": "other", "label": "Razai", "thickness_mm": 2, "gsm": 0,
+                },
+                "hang_at": "2026-12-20T10:00",
+                "balcony_direction": "S",
+            })
+
     def test_winter_gsm_contributes_water_load_in_grams(self):
-        profile = app._load_profile({
+        profile = planner._load_profile({
             "regular": {},
             "winter": {"hoodie": {"count": 1, "gsm": 340}},
         })
         self.assertAlmostEqual(profile["water_g"], 340 * 1.7 * 0.8)
 
-    def test_note_hoodie_count_requires_confirmation_and_preserves_form_value(self):
-        result = app._build_result(forecast(), {
+    def test_note_hoodie_count_requires_confirmation_without_changing_load(self):
+        load = {
             "regular": {"tops": 1},
             "winter": {"hoodie": {"count": 0, "gsm": 340}},
             "notes": "there are 3 hoodies",
             "balcony_direction": "S",
-        })
+        }
+        result = planner._build_result(forecast(), load)
         self.assertTrue(any("Confirm in chat" in tip for tip in result["advice"]))
-        reply = app._rule_based_reply("Here is my plan", {
-            "notes": "there are 3 hoodies",
-            "winter": {"hoodie": {"count": 0}},
-        }, result)
-        self.assertIn("Reply yes", reply)
+        self.assertEqual(load["winter"]["hoodie"]["count"], 0)
 
     def test_note_colourfast_dark_items_skip_uv_fading_warning(self):
         weather = forecast(temperature=15, humidity=35, dew_point=2, uv=8)
-        result = app._build_result(weather, {
+        result = planner._build_result(weather, {
             "regular": {"tops": 1},
             "winter": {},
             "colour": "dark",
@@ -238,7 +414,7 @@ class DryingPlanTests(unittest.TestCase):
             "body": json.dumps({"message": "winter drying tips"}),
         }, None)
         self.assertEqual(chat["statusCode"], 200)
-        self.assertIn("winter", json.loads(chat["body"])["reply"].lower())
+        self.assertIn("forecast", json.loads(chat["body"])["reply"].lower())
 
 
 if __name__ == "__main__":
