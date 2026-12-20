@@ -45,7 +45,7 @@ $distribution = aws cloudformation describe-stacks --stack-name winterwasher --q
 aws cloudfront create-invalidation --distribution-id $distribution --paths "/*"
 ```
 
-The weather is fetched from the browser using Open-Meteo's public Forecast and Air Quality APIs. Location is requested only after the user presses **Use my location** and is not stored. Browser notifications for the sunset reminder work only while the page is open and the user grants permission. Estimates are directional, not a guarantee: garment area, washer spin, rack spacing, and building ventilation all affect actual drying time.
+The weather is fetched from the browser using Open-Meteo's public Forecast and Air Quality APIs. Location is requested only after the user presses **Use my location**; after consent, coordinates are stored in that browser's local storage so a page refresh can restore the forecast. Browser notifications for the sunset reminder work only while the page is open and the user grants permission. Estimates are directional, not a guarantee: garment area, washer spin, rack spacing, and building ventilation all affect actual drying time.
 
 ## API
 

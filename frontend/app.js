@@ -108,21 +108,74 @@ async function locateUser() {
       enableHighAccuracy: false, timeout: 12000, maximumAge: 300000
     }));
     weatherLocation = { latitude: position.coords.latitude, longitude: position.coords.longitude };
-    weatherData = await fetchWeather(weatherLocation.latitude, weatherLocation.longitude);
-    const currentHour = weatherData.hourly.time.findIndex((time) => new Date(time).getTime() >= Date.now() - 3600000);
-    const temperature = weatherData.hourly.temperature_2m[currentHour >= 0 ? currentHour : 0];
-    const region = weatherData.timezone?.replaceAll("_", " ") || "your area";
-    setLocationStatus(`Forecast ready · ${region}`, `${Number.isFinite(temperature) ? `${Math.round(temperature)}°C now · ` : ""}Your forecast stays on this device.`);
-    $("#calculate-button").disabled = false;
-    $("#location-button").textContent = "Refresh weather";
+    try {
+      localStorage.setItem("winterwasher.location", JSON.stringify(weatherLocation));
+    } catch (storageError) {
+      console.warn("Could not save your location on this device:", storageError);
+    }
+    await loadForecastForLocation(weatherLocation);
   } catch (error) {
     const message = error.code === 1 ? "Location permission was denied. Allow it in your browser and try again." :
-      error.code === 3 ? "Finding your location timed out. Please try again." : error.message || "Could not load your forecast.";
+      error.code === 3 ? "Finding your location timed out. Please try again." :
+        error.message || "Could not load your forecast.";
     setLocationStatus("We couldn’t get the forecast", message);
     showToast(message);
     $("#location-button").textContent = "Try again";
   } finally {
     $("#location-button").disabled = false;
+  }
+}
+
+async function loadForecastForLocation(location) {
+  $("#location-button").disabled = true;
+  $("#location-button").textContent = "Loading forecast…";
+  setLocationStatus("Checking your local weather…", "Using the location you chose on this device.");
+  try {
+    weatherData = await fetchWeather(location.latitude, location.longitude);
+    const currentHour = weatherData.hourly.time.findIndex((time) => new Date(time).getTime() >= Date.now() - 3600000);
+    const temperature = weatherData.hourly.temperature_2m[currentHour >= 0 ? currentHour : 0];
+    const region = weatherData.timezone?.replaceAll("_", " ") || "your area";
+    setLocationStatus(
+      `Forecast ready · ${region}`,
+      `${Number.isFinite(temperature) ? `${Math.round(temperature)}°C now · ` : ""}Saved on this device so your forecast can reload.`
+    );
+    $("#calculate-button").disabled = false;
+    $("#location-button").textContent = "Refresh weather";
+  } catch (error) {
+    weatherData = null;
+    $("#calculate-button").disabled = true;
+    throw error;
+  } finally {
+    $("#location-button").disabled = false;
+  }
+}
+
+async function restoreSavedLocation() {
+  let savedLocation;
+  try {
+    const stored = localStorage.getItem("winterwasher.location");
+    if (!stored) return;
+    savedLocation = JSON.parse(stored);
+  } catch (error) {
+    console.warn("Could not read the saved location from this device:", error);
+    return;
+  }
+  if (
+    !savedLocation ||
+    !Number.isFinite(savedLocation.latitude) ||
+    !Number.isFinite(savedLocation.longitude) ||
+    Math.abs(savedLocation.latitude) > 90 ||
+    Math.abs(savedLocation.longitude) > 180
+  ) {
+    localStorage.removeItem("winterwasher.location");
+    return;
+  }
+  weatherLocation = savedLocation;
+  try {
+    await loadForecastForLocation(savedLocation);
+  } catch (error) {
+    setLocationStatus("We couldn’t reload your forecast", error.message || "Try refreshing the weather.");
+    $("#location-button").textContent = "Try again";
   }
 }
 
@@ -363,3 +416,4 @@ document.querySelectorAll(".suggestion-chip").forEach((button) => {
     sendChat(button.dataset.question);
   });
 });
+restoreSavedLocation();
