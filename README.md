@@ -10,7 +10,18 @@ Requires Python 3.10+.
 python backend/local_server.py
 ```
 
-Open [http://localhost:8000](http://localhost:8000). Allow location access and use HTTPS in hosted deployments (localhost is considered a secure context by modern browsers). The deterministic planner needs no third-party Python packages. To use the Strands agent locally, first:
+Open [http://localhost:8000](http://localhost:8000). Allow location access and use HTTPS in hosted deployments (localhost is considered a secure context by modern browsers). The deterministic planner needs no third-party Python packages.
+
+To use Gemini for fit checks, chat, and wind summaries, add your key to `backend/.env`:
+
+```text
+GEMINI_API_KEY=your-key-here
+GEMINI_MODEL_ID=gemini-2.5-flash
+```
+
+Replace `your-key-here` with the key from Google AI Studio. The local server reads `.env` at startup, so restart it after adding the key. If both Gemini and Bedrock are configured, Gemini is used. The key is sent to Google's Gemini API in an HTTP header, not placed in the request URL. Never commit `.env`.
+
+To use the Strands agent with Amazon Bedrock instead, first:
 
 1. Install the agent dependency:
 
@@ -26,7 +37,7 @@ Open [http://localhost:8000](http://localhost:8000). Allow location access and u
    python backend/local_server.py
    ```
 
-   `backend/local_server.py` reads `backend/.env` at startup; values already set in the process environment take precedence. `backend/.env` is git-ignored and must never be committed. For profile-based authentication instead of an API key, set `$env:AWS_PROFILE = "your-profile"` before starting the server. Restart the server after changing `.env`. Bedrock configuration or invocation errors are returned rather than silently presented as AI answers.
+   `backend/local_server.py` reads `backend/.env` at startup; values already set in the process environment take precedence. For profile-based authentication instead of an API key, set `$env:AWS_PROFILE = "your-profile"` before starting the server. Restart the server after changing `.env`. AI configuration or invocation errors are returned rather than silently presented as AI answers.
 
    If Bedrock returns `ValidationException: Operation not allowed`, AWS documents this as an account security restriction; request model-invocation access from [AWS Support](https://repost.aws/knowledge-center/bedrock-invokemodel-api-error). This restriction cannot be corrected in the website or by changing the prompt.
 
@@ -69,7 +80,7 @@ The weather is fetched from the browser using Open-Meteo's public Forecast and A
 
 The planner asks for the load's thickest item as a proxy instead of counting every garment. For an unlisted item, enter its name and thickness; GSM is optional, and `0` means unknown (the estimate then uses a general 350 GSM assumption). Choose when you plan to hang the laundry in the forecast location's local time; the input accepts minute-level times. The dry-by estimate accumulates hourly forecast conditions from that time, including overnight, and reports a finish date/time when it falls within the forecast. The latest outdoor bring-in cutoff is set before sunset using near-sunset temperature, humidity, and dew point; when the load is not expected to dry by then, the estimate switches to the selected indoor setup for the remaining drying time.
 
-The right-column fit check sends hourly temperature, overnight low, rain and wind telemetry, along with the optional workday description, to the Bedrock agent. The profile is saved in browser local storage and sent with fit-check/chat requests; it is not persisted by the API. The agent instructions require recommendations to be based on the provided conditions and profile, without fixed thresholds or canned outfit rules. When Bedrock or the API is unavailable, the page displays the available forecast readings and an explicit unavailable status; it does not generate a wardrobe recommendation from fallback rules.
+The right-column fit check sends hourly temperature, overnight low, rain and wind telemetry, along with the optional workday description, to the configured AI provider. Gemini is preferred when `GEMINI_API_KEY` is set; otherwise Bedrock is used when configured. The profile is saved in browser local storage and sent with fit-check/chat requests; it is not persisted by the API. The agent instructions require recommendations to be based on the provided conditions and profile, without fixed thresholds or canned outfit rules. When AI or the API is unavailable, the page displays the available forecast readings and an explicit unavailable status; it does not generate a wardrobe recommendation from fallback rules.
 
 ## API
 

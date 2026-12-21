@@ -56,7 +56,10 @@ def forecast(hours=24, temperature=8, humidity=55, dew_point=0, rain=0, uv=3, da
 
 class DryingPlanTests(unittest.TestCase):
     def setUp(self):
-        self.bedrock_env = patch.dict(os.environ, {"BEDROCK_MODEL_ID": ""})
+        self.bedrock_env = patch.dict(os.environ, {
+            "BEDROCK_MODEL_ID": "",
+            "GEMINI_API_KEY": "",
+        })
         self.bedrock_env.start()
         self.addCleanup(self.bedrock_env.stop)
 
@@ -251,6 +254,48 @@ class DryingPlanTests(unittest.TestCase):
         self.assertEqual(context["user_profile"], {"job": "office work"})
         self.assertEqual(context["forecast_telemetry"]["local_date"], "2026-12-20")
         self.assertIn("grounded", notice)
+
+    def test_fit_check_uses_gemini_when_key_is_configured(self):
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "test-key-not-a-real-secret",
+            "GEMINI_MODEL_ID": "gemini-test",
+            "BEDROCK_MODEL_ID": "amazon.nova-micro-v1:0",
+        }):
+            with patch.object(assistant, "_invoke_gemini", return_value="Forecast-based outfit advice.") as invoke:
+                reply, mode, _, notice = assistant.generate_fit_check(
+                    forecast(days=2), {"job": "office work"}, "2026-12-20T08:00",
+                )
+
+        self.assertEqual((reply, mode), ("Forecast-based outfit advice.", "gemini"))
+        self.assertIn("Gemini", notice)
+        self.assertIn("Do not apply fixed numeric cutoffs", invoke.call_args.args[0])
+
+    def test_gemini_request_sends_api_key_in_header_and_extracts_text(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps({
+                    "candidates": [{
+                        "content": {"parts": [{"text": "A useful summary."}]}
+                    }]
+                }).encode("utf-8")
+
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "test-key-not-a-real-secret",
+            "GEMINI_MODEL_ID": "gemini-test",
+        }):
+            with patch.object(assistant, "urlopen", return_value=FakeResponse()) as urlopen:
+                answer = assistant._invoke_gemini("Instructions", "Prompt")
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(answer, "A useful summary.")
+        self.assertEqual(request.get_header("X-goog-api-key"), "test-key-not-a-real-secret")
+        self.assertNotIn("test-key-not-a-real-secret", request.full_url)
 
     def test_fit_check_propagates_bedrock_failure_without_generating_advice(self):
         with patch.dict(os.environ, {"BEDROCK_MODEL_ID": "amazon.nova-micro-v1:0"}):

@@ -4,8 +4,8 @@ import json
 import logging
 
 from assistant import (
-    BedrockConfigurationError,
-    BedrockInvocationError,
+    AIConfigurationError,
+    AIInvocationError,
     generate_fit_check,
     generate_reply,
     generate_wind_summary,
@@ -52,8 +52,8 @@ def lambda_handler(event, context):
                     result["weather_summary"]["wind_context"]
                 )
                 result["wind_summary_error"] = None
-            except (BedrockConfigurationError, BedrockInvocationError) as error:
-                logger.warning("Bedrock wind summary unavailable: %s", error)
+            except (AIConfigurationError, AIInvocationError) as error:
+                logger.warning("AI wind summary unavailable: %s", error)
                 result["wind_summary"] = None
                 result["wind_summary_error"] = str(error)
             return _response(200, result)
@@ -108,8 +108,8 @@ def lambda_handler(event, context):
         return _response(404, {"error": "Route not found."})
     except (ValueError, TypeError, json.JSONDecodeError) as error:
         return _response(400, {"error": str(error)})
-    except (BedrockConfigurationError, BedrockInvocationError) as error:
-        logger.warning("Bedrock request failed: %s", error)
+    except (AIConfigurationError, AIInvocationError) as error:
+        logger.warning("AI request failed: %s", error)
         return _response(503, {"error": str(error)})
     except Exception:
         logger.exception("Unexpected WinterWasher API error")

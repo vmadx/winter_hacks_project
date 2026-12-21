@@ -77,8 +77,72 @@ function saveUserProfile() {
   }
 }
 
+function appendFormattedText(container, text) {
+  const fragment = document.createDocumentFragment();
+  const lines = String(text || "").trim().split(/\r?\n/);
+  let paragraphLines = [];
+  let list = null;
+
+  function appendInline(parent, value) {
+    const markdown = /\*\*(.+?)\*\*|\*(.+?)\*/g;
+    let position = 0;
+    let match;
+    while ((match = markdown.exec(value))) {
+      parent.append(document.createTextNode(value.slice(position, match.index)));
+      const formatted = document.createElement(match[1] ? "strong" : "em");
+      formatted.textContent = match[1] || match[2];
+      parent.append(formatted);
+      position = markdown.lastIndex;
+    }
+    parent.append(document.createTextNode(value.slice(position)));
+  }
+
+  function flushParagraph() {
+    if (!paragraphLines.length) return;
+    const paragraph = document.createElement("p");
+    appendInline(paragraph, paragraphLines.join(" "));
+    fragment.append(paragraph);
+    paragraphLines = [];
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushParagraph();
+      list = null;
+      continue;
+    }
+
+    const bullet = line.match(/^[*-]\s+(.+)$/);
+    if (bullet) {
+      flushParagraph();
+      if (!list) {
+        list = document.createElement("ul");
+        fragment.append(list);
+      }
+      const item = document.createElement("li");
+      appendInline(item, bullet[1]);
+      list.append(item);
+      continue;
+    }
+
+    list = null;
+    const heading = line.match(/^(?:#{1,3}\s+|\*\*(.+?)\*\*:?\s*$)/);
+    if (heading) {
+      flushParagraph();
+      const title = document.createElement("h3");
+      title.textContent = (heading[1] || line.replace(/^#{1,3}\s+/, "")).replace(/:$/, "");
+      fragment.append(title);
+      continue;
+    }
+    paragraphLines.push(line);
+  }
+  flushParagraph();
+  container.replaceChildren(fragment);
+}
+
 function renderFitCheck(data) {
-  $("#fit-check-suggestion").textContent = data.reply;
+  appendFormattedText($("#fit-check-suggestion"), data.reply);
   const telemetry = data.telemetry || {};
   const facts = [];
   if (Number.isFinite(telemetry.current_temperature_c)) facts.push(`Now ${Math.round(telemetry.current_temperature_c)}°C`);
@@ -501,12 +565,17 @@ function escapeHtml(value) {
 function addMessage(text, sender) {
   const message = document.createElement("div");
   message.className = `message ${sender === "user" ? "user-message" : "assistant-message"}`;
-  const paragraph = document.createElement("p");
-  paragraph.textContent = text;
+  const content = document.createElement(sender === "user" ? "p" : "div");
+  if (sender === "user") {
+    content.textContent = text;
+  } else {
+    content.className = "message-copy";
+    appendFormattedText(content, text);
+  }
   const time = document.createElement("span");
   time.className = "message-time";
   time.textContent = sender === "user" ? "You" : "WinterWasher";
-  message.append(paragraph, time);
+  message.append(content, time);
   $("#chat-messages").append(message);
   $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
 }
@@ -533,9 +602,11 @@ async function sendChat(text, showUserMessage = true) {
       { role: "assistant", content: response.reply }
     ].slice(-8);
     addMessage(response.reply, "assistant");
-    $("#chat-status").textContent = response.mode === "bedrock"
-      ? "Answered with Bedrock"
-      : "Deterministic advice";
+    $("#chat-status").textContent = response.mode === "gemini"
+      ? "Answered with Gemini"
+      : response.mode === "bedrock"
+        ? "Answered with Bedrock"
+        : "Local plan advice";
   } catch (error) {
     addMessage(`I couldn’t reach the advice service just now: ${error.message} You can still use the drying plan above.`, "assistant");
   } finally {
