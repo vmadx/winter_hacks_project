@@ -1,10 +1,36 @@
 """Run the website and its Python API locally: python backend/local_server.py."""
 
 import json
+import os
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from app import lambda_handler
+
+
+ENV_FILE = Path(__file__).with_name(".env")
+
+
+def _load_local_env():
+    if not ENV_FILE.is_file():
+        return
+    for line_number, line in enumerate(ENV_FILE.read_text(encoding="utf-8").splitlines(), 1):
+        value = line.strip()
+        if not value or value.startswith("#"):
+            continue
+        if "=" not in value:
+            raise ValueError(f"{ENV_FILE.name}:{line_number} must use KEY=VALUE format.")
+        name, setting = value.split("=", 1)
+        name = name.strip()
+        if not name:
+            raise ValueError(f"{ENV_FILE.name}:{line_number} is missing a variable name.")
+        setting = setting.strip()
+        if len(setting) >= 2 and setting[0] == setting[-1] and setting[0] in {"'", '"'}:
+            setting = setting[1:-1]
+        os.environ.setdefault(name, setting)
+
+
+_load_local_env()
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 

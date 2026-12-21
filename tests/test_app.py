@@ -75,6 +75,23 @@ class DryingPlanTests(unittest.TestCase):
         self.assertEqual(result["planner"]["days"], 7)
         self.assertTrue(result["bring_in_at"])
 
+    def test_plan_exposes_wind_observations_for_the_selected_balcony(self):
+        weather = forecast()
+        weather["hourly"]["wind_direction_10m"] = [157.5] * 24
+        weather["hourly"]["wind_speed_10m"] = [8] * 24
+        result = planner._build_result(weather, {
+            "regular": {"tops": 1}, "winter": {}, "balcony_direction": "SW",
+        })
+
+        context = result["weather_summary"]["wind_context"]
+        self.assertEqual(context["balcony_facing"], "SW")
+        self.assertTrue(context["hourly_observations"])
+        self.assertTrue(all(
+            observation["wind_direction_from_degrees"] == 157.5
+            for observation in context["hourly_observations"]
+        ))
+        self.assertFalse(any("wind flows outward" in tip.lower() for tip in result["advice"]))
+
     def test_best_window_waits_for_morning_dew_and_ends_before_bring_in(self):
         weather = forecast()
         weather["daily"]["sunset"] = ["2026-12-20T14:00"]
@@ -181,7 +198,7 @@ class DryingPlanTests(unittest.TestCase):
         self.assertEqual(context["forecast_local_now"], "2026-12-20T08:00")
         self.assertEqual(context["forecast"]["today"], "2026-12-20")
 
-    def test_fit_check_uses_day_and_overnight_telemetry_with_workday_profile(self):
+    def test_fit_check_without_bedrock_reports_unavailable_and_returns_no_advice(self):
         weather = forecast(days=2, temperature=20, rain=20)
         for index, timestamp in enumerate(weather["hourly"]["time"]):
             date, hour = timestamp[:10], int(timestamp[11:13])
@@ -200,24 +217,21 @@ class DryingPlanTests(unittest.TestCase):
         }, None)
         body = json.loads(response["body"])
 
-        self.assertEqual(response["statusCode"], 200)
-        self.assertEqual(body["mode"], "deterministic")
-        self.assertEqual(body["telemetry"]["overnight_low_c"], 10)
-        self.assertIn("field or outdoor work", body["reply"])
-        self.assertIn("feel cold easily", body["reply"])
-        self.assertIn("Forecast-only", body["notice"])
+        self.assertEqual(response["statusCode"], 503)
+        self.assertIn("BEDROCK_MODEL_ID", body["error"])
+        self.assertNotIn("reply", body)
 
-    def test_chat_wardrobe_answer_uses_fit_check_and_job_profile(self):
-        reply, mode = assistant.generate_reply(
-            "Will it get cold tonight; should I carry a scarf?",
-            {}, None, forecast(days=2, temperature=20),
-            user_profile={"job": "field work"},
-            local_now="2026-12-20T08:30",
-        )
+        telemetry = assistant._fit_check_telemetry(weather, "2026-12-20T08:30")
+        self.assertEqual(telemetry["overnight_low_c"], 10)
 
-        self.assertEqual(mode, "deterministic")
-        self.assertIn("field or outdoor work", reply)
-        self.assertIn("scarf", reply)
+    def test_chat_does_not_generate_wardrobe_advice_without_bedrock(self):
+        with self.assertRaisesRegex(assistant.BedrockConfigurationError, "Wardrobe advice is unavailable"):
+            assistant.generate_reply(
+                "Will it get cold tonight; should I carry a scarf?",
+                {}, None, forecast(days=2, temperature=20),
+                user_profile={"job": "field work"},
+                local_now="2026-12-20T08:30",
+            )
 
     def test_fit_check_passes_profile_and_telemetry_to_bedrock(self):
         fake_agent = object()
@@ -232,24 +246,110 @@ class DryingPlanTests(unittest.TestCase):
         self.assertEqual((reply, mode), ("Carry a light layer.", "bedrock"))
         self.assertEqual(telemetry["local_time"], "08:00")
         self.assertFalse(create_agent.call_args.kwargs["include_drying_tool"])
+        self.assertIn("Do not apply fixed numeric cutoffs", create_agent.call_args.args[1])
         context = json.loads(invoke.call_args.args[1].split("\n", 1)[1])
         self.assertEqual(context["user_profile"], {"job": "office work"})
         self.assertEqual(context["forecast_telemetry"]["local_date"], "2026-12-20")
         self.assertIn("grounded", notice)
 
-    def test_fit_check_exposes_forecast_only_fallback_when_bedrock_fails(self):
+    def test_fit_check_propagates_bedrock_failure_without_generating_advice(self):
         with patch.dict(os.environ, {"BEDROCK_MODEL_ID": "amazon.nova-micro-v1:0"}):
             with patch.object(assistant, "_create_agent", return_value=object()):
                 with patch.object(
                     assistant, "_invoke_agent", side_effect=assistant.BedrockInvocationError("model unavailable")
                 ):
-                    reply, mode, _, notice = assistant.generate_fit_check(
-                        forecast(temperature=12), {}, "2026-12-20T08:00",
-                    )
+                    with self.assertRaisesRegex(assistant.BedrockInvocationError, "model unavailable"):
+                        assistant.generate_fit_check(
+                            forecast(temperature=12), {}, "2026-12-20T08:00",
+                        )
 
-        self.assertIn("light jacket", reply)
-        self.assertEqual(mode, "deterministic_fallback")
-        self.assertIn("AI fit check unavailable", notice)
+    def test_wind_summary_uses_bedrock_for_direction_interpretation(self):
+        weather = forecast()
+        weather["hourly"]["wind_direction_10m"] = [157.5] * 24
+        plan = planner._build_result(weather, {
+            "regular": {"tops": 1}, "winter": {}, "balcony_direction": "SW",
+        })
+        wind_context = plan["weather_summary"]["wind_context"]
+
+        with patch.dict(os.environ, {"BEDROCK_MODEL_ID": "amazon.nova-micro-v1:0"}):
+            with patch.object(assistant, "_create_agent", return_value=object()) as create_agent:
+                with patch.object(
+                    assistant, "_invoke_agent",
+                    return_value="SSE winds may give the southwest-facing rack a useful cross-breeze.",
+                ) as invoke:
+                    summary = assistant.generate_wind_summary(wind_context)
+
+        self.assertEqual(
+            summary,
+            "SSE winds may give the southwest-facing rack a useful cross-breeze.",
+        )
+        self.assertFalse(create_agent.call_args.kwargs["include_drying_tool"])
+        self.assertIn("Wind bearings indicate where the wind comes from", create_agent.call_args.args[1])
+        prompt_context = json.loads(invoke.call_args.args[1].split("\n", 1)[1])
+        self.assertEqual(prompt_context["balcony_facing"], "SW")
+        self.assertEqual(prompt_context["hourly_observations"][0]["wind_direction_from_degrees"], 157.5)
+
+    def test_bedrock_validation_error_includes_provider_detail(self):
+        class FakeClientError(Exception):
+            def __init__(self, message):
+                self.response = {
+                    "Error": {
+                        "Code": "ValidationException",
+                        "Message": message,
+                    }
+                }
+
+        class FakeBotoCoreError(Exception):
+            pass
+
+        fake_botocore = types.ModuleType("botocore")
+        fake_botocore.__path__ = []
+        fake_exceptions = types.ModuleType("botocore.exceptions")
+        fake_exceptions.BotoCoreError = FakeBotoCoreError
+        fake_exceptions.ClientError = FakeClientError
+        fake_botocore.exceptions = fake_exceptions
+
+        def fail_with_validation_error(prompt):
+            raise FakeClientError("The provided model identifier is invalid.")
+
+        with patch.dict(sys.modules, {
+            "botocore": fake_botocore,
+            "botocore.exceptions": fake_exceptions,
+        }):
+            with self.assertRaisesRegex(
+                assistant.BedrockInvocationError,
+                "The provided model identifier is invalid",
+            ):
+                assistant._invoke_agent(fail_with_validation_error, "prompt")
+
+    def test_bedrock_operation_not_allowed_identifies_account_restriction(self):
+        class FakeClientError(Exception):
+            response = {
+                "Error": {"Code": "ValidationException", "Message": "Operation not allowed"}
+            }
+
+        class FakeBotoCoreError(Exception):
+            pass
+
+        fake_botocore = types.ModuleType("botocore")
+        fake_botocore.__path__ = []
+        fake_exceptions = types.ModuleType("botocore.exceptions")
+        fake_exceptions.BotoCoreError = FakeBotoCoreError
+        fake_exceptions.ClientError = FakeClientError
+        fake_botocore.exceptions = fake_exceptions
+
+        def fail_with_restriction(prompt):
+            raise FakeClientError()
+
+        with patch.dict(sys.modules, {
+            "botocore": fake_botocore,
+            "botocore.exceptions": fake_exceptions,
+        }):
+            with self.assertRaisesRegex(
+                assistant.BedrockInvocationError,
+                "account security restriction",
+            ):
+                assistant._invoke_agent(fail_with_restriction, "prompt")
 
     def test_agent_plan_tool_calculates_for_the_requested_load(self):
         captured = {}
@@ -324,6 +424,48 @@ class DryingPlanTests(unittest.TestCase):
         self.assertGreater(finish.date(), datetime.fromisoformat("2026-12-20").date())
         self.assertIn(f"{finish.strftime('%a, %b')} {finish.day}", result["estimated_finish_label"])
         self.assertFalse(result["estimated_hours_capped"])
+        self.assertGreater(
+            datetime.fromisoformat(result["best_window"]["start"]),
+            datetime.fromisoformat("2026-12-20T23:30"),
+        )
+        self.assertIsNone(result["bring_in_at"])
+        self.assertIn("Keep drying indoors", result["bring_in_note"])
+
+    def test_bring_in_cutoff_moves_earlier_for_cold_humid_evening(self):
+        load = {
+            "thickest_item": {"key": "tshirt"},
+            "hang_at": "2026-12-20T10:00",
+            "balcony_direction": "SW",
+        }
+        warm_weather = forecast(temperature=30, humidity=20, dew_point=10)
+        cold_humid_weather = forecast(temperature=12, humidity=90, dew_point=8)
+
+        warm = planner._build_result(warm_weather, load)
+        cold_humid = planner._build_result(cold_humid_weather, load)
+
+        self.assertEqual(warm["bring_in_at"], "2026-12-20T16:00:00")
+        self.assertLess(
+            datetime.fromisoformat(cold_humid["bring_in_at"]),
+            datetime.fromisoformat(warm["bring_in_at"]),
+        )
+
+    def test_drying_after_sunset_switches_to_indoor_finish_at_bring_in(self):
+        weather = forecast(days=2, temperature=20, humidity=55, dew_point=0)
+        result = planner._build_result(weather, {
+            "thickest_item": {
+                "key": "other", "label": "Razai", "thickness_mm": 2, "gsm": 0,
+            },
+            "hang_at": "2026-12-20T15:00",
+            "balcony_direction": "SW",
+            "indoor_setup": "fan",
+        })
+
+        bring_in = datetime.fromisoformat(result["bring_in_at"])
+        finish = datetime.fromisoformat(result["estimated_finish_at"])
+        self.assertEqual(bring_in, datetime.fromisoformat("2026-12-20T16:00"))
+        self.assertGreater(finish, datetime.fromisoformat("2026-12-20T17:00"))
+        self.assertIn("finish indoors", result["split_plan"])
+        self.assertIn("Latest outdoor cutoff", result["bring_in_note"])
 
     def test_high_nighttime_humidity_delays_the_finish_estimate(self):
         dry_night = forecast(days=15, temperature=25, humidity=20, dew_point=10)
@@ -415,6 +557,22 @@ class DryingPlanTests(unittest.TestCase):
         }, None)
         self.assertEqual(chat["statusCode"], 200)
         self.assertIn("forecast", json.loads(chat["body"])["reply"].lower())
+
+    def test_calculate_returns_plan_and_explicit_wind_summary_status_without_bedrock(self):
+        response = app.lambda_handler({
+            "rawPath": "/api/calculate",
+            "requestContext": {"http": {"method": "POST"}},
+            "body": json.dumps({
+                "weather": forecast(),
+                "load": {"regular": {"tops": 1}, "balcony_direction": "SW"},
+            }),
+        }, None)
+        body = json.loads(response["body"])
+
+        self.assertEqual(response["statusCode"], 200)
+        self.assertIn("estimated_hours", body)
+        self.assertIsNone(body["wind_summary"])
+        self.assertIn("BEDROCK_MODEL_ID", body["wind_summary_error"])
 
 
 if __name__ == "__main__":

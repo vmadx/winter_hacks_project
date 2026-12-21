@@ -1,5 +1,5 @@
 const THICKEST_ITEMS = [
-  { key: "lightweight_layer", label: "Lightweight layer", thickness: 0.5, gsm: 150 },
+  { key: "lightweight_layer", label: "Sports wear", description: "(moisture-wicking cloth)", thickness: 0.5, gsm: 150 },
   { key: "tshirt", label: "T-shirt", thickness: 1, gsm: 180 },
   { key: "towel", label: "Towel", thickness: 2, gsm: 500 },
   { key: "jeans", label: "Jeans", thickness: 2, gsm: 350 },
@@ -99,7 +99,79 @@ function renderFitCheck(data) {
   container.hidden = facts.length === 0;
   $("#fit-check-status").textContent = data.notice || (data.mode === "bedrock"
     ? "AI suggestion grounded in your local forecast."
-    : "Forecast-only suggestion.");
+    : "AI wardrobe advice is unavailable.");
+}
+
+function forecastWallTime(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value || "");
+  if (!match) return null;
+  return Date.UTC(
+    Number(match[1]), Number(match[2]) - 1, Number(match[3]),
+    Number(match[4]), Number(match[5])
+  );
+}
+
+function buildLocalFitTelemetry() {
+  const hourly = weatherData?.hourly || {};
+  const nowText = dateTimeLocalValue(new Date(), weatherData?.timezone);
+  const nowMs = forecastWallTime(nowText);
+  if (nowMs === null) throw new Error("The current forecast-local time is invalid.");
+  const times = hourly.time || [];
+  const rows = times.map((value, index) => ({
+    index, time: String(value).slice(0, 16), ms: forecastWallTime(value)
+  })).filter((row) => row.ms !== null);
+  const todayRows = rows.filter((row) => row.time.slice(0, 10) === nowText.slice(0, 10));
+  const next12Hours = rows.filter((row) => row.ms >= nowMs && row.ms < nowMs + 12 * 60 * 60 * 1000);
+  if (!todayRows.length || !next12Hours.length) {
+    throw new Error("The current hourly forecast is unavailable.");
+  }
+  const numberAt = (field, index) => {
+    const raw = hourly[field]?.[index];
+    if (raw === null || raw === undefined || raw === "") return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+  };
+  const nearest = todayRows.reduce((best, row) =>
+    Math.abs(row.ms - nowMs) < Math.abs(best.ms - nowMs) ? row : best
+  );
+  const daily = weatherData.daily || {};
+  const dailyIndex = (daily.time || []).indexOf(nowText.slice(0, 10));
+  const todayTemps = todayRows
+    .map((row) => numberAt("temperature_2m", row.index))
+    .filter((value) => value !== null);
+  const rawDailyHigh = daily.temperature_2m_max?.[dailyIndex];
+  const dailyHigh = rawDailyHigh === null || rawDailyHigh === undefined || rawDailyHigh === ""
+    ? null
+    : Number(rawDailyHigh);
+  const highToday = Number.isFinite(dailyHigh)
+    ? dailyHigh
+    : todayTemps.length ? Math.max(...todayTemps) : null;
+  const midnight = Date.UTC(
+    new Date(nowMs).getUTCFullYear(),
+    new Date(nowMs).getUTCMonth(),
+    new Date(nowMs).getUTCDate()
+  );
+  const nowHour = new Date(nowMs).getUTCHours();
+  const nightStart = nowHour < 7 ? nowMs : Math.max(nowMs, midnight + 18 * 60 * 60 * 1000);
+  const nightEnd = midnight + (nowHour < 7 ? 7 : 31) * 60 * 60 * 1000;
+  const nightTemps = rows
+    .filter((row) => row.ms >= nightStart && row.ms < nightEnd)
+    .map((row) => numberAt("temperature_2m", row.index))
+    .filter((value) => value !== null);
+  const valuesFor = (field) => next12Hours
+    .map((row) => numberAt(field, row.index))
+    .filter((value) => value !== null);
+  const rain = valuesFor("precipitation_probability");
+  const wind = valuesFor("wind_speed_10m");
+  const telemetry = {
+    current_temperature_c: numberAt("temperature_2m", nearest.index),
+    high_today_c: highToday,
+    overnight_low_c: nightTemps.length ? Math.min(...nightTemps) : null,
+    rain_probability_next_12h_max: rain.length ? Math.max(...rain) : null,
+    wind_speed_next_12h_max_kmh: wind.length ? Math.max(...wind) : null
+  };
+
+  return telemetry;
 }
 
 async function updateFitCheck() {
@@ -121,8 +193,19 @@ async function updateFitCheck() {
     });
     renderFitCheck(fitCheck);
   } catch (error) {
-    $("#fit-check-suggestion").textContent = "Today’s fit check couldn’t be updated. Please try again.";
-    $("#fit-check-status").textContent = `Fit check unavailable: ${error.message}`;
+    console.warn("AI fit check unavailable; showing forecast telemetry without a recommendation:", error);
+    try {
+      renderFitCheck({
+        reply: "The AI fit-check service is unavailable. Forecast readings are shown below; no wardrobe recommendation was generated.",
+        mode: "unavailable",
+        telemetry: buildLocalFitTelemetry(),
+        notice: `Fit-check AI unavailable: ${error.message}`
+      });
+    } catch (telemetryError) {
+      $("#fit-check-suggestion").textContent = "The AI fit-check service is unavailable, and local forecast readings could not be summarized.";
+      $("#fit-check-telemetry").hidden = true;
+      $("#fit-check-status").textContent = `Fit check unavailable: ${error.message}; telemetry error: ${telemetryError.message}`;
+    }
   } finally {
     button.disabled = false;
     button.textContent = "Update fit check";
@@ -135,6 +218,7 @@ function renderGarmentOptions() {
       <input class="visually-hidden" type="radio" name="thickest-item" value="${item.key}">
       <span class="garment-option-card">
         <strong>${item.label}</strong>
+        ${item.description ? `<small class="garment-option-description">${item.description}</small>` : ""}
         <span>${item.thickness} mm</span>
         <small>(≈${item.gsm} g/m²)</small>
       </span>
@@ -372,9 +456,16 @@ function renderResult(result) {
       : "finish time unavailable";
   $("#best-window").textContent = result.best_window ? `${formatClock(result.best_window.start)} – ${formatClock(result.best_window.end)}` : "No good window";
   $("#window-quality").textContent = result.best_window ? `${result.best_window.hours} useful forecast hours` : "Consider a different day";
-  $("#bring-in-time").textContent = formatClock(result.bring_in_at);
+  $("#bring-in-time").textContent = result.bring_in_at
+    ? formatClock(result.bring_in_at)
+    : "Keep indoors";
+  $("#bring-in-note").textContent = result.bring_in_note || "No outdoor cutoff recommended.";
   $("#split-plan").textContent = result.split_plan;
   $("#conditions").textContent = result.conditions;
+  $("#wind-summary").textContent = result.wind_summary
+    || (result.wind_summary_error
+      ? `AI wind summary unavailable: ${result.wind_summary_error}`
+      : "AI wind summary unavailable.");
   $("#indoor-estimate").textContent = result.indoor_estimate;
   $("#planner-range").textContent = `NEXT ${result.planner.days} DAYS`;
   $("#planner-caption").textContent = result.planner.days === 14
@@ -491,7 +582,7 @@ function scheduleReminder(bringInAt) {
       button.textContent = "Reminder set";
     }, reminderAt - Date.now());
     button.textContent = "Reminder set";
-    showToast("All set. Keep this tab open and we’ll remind you 45 minutes before sunset.");
+    showToast("All set. Keep this tab open and we’ll remind you at the recommended bring-in time.");
   };
 }
 

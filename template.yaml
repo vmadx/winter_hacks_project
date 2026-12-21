@@ -64,6 +64,12 @@ Resources:
             ApiId: !Ref WinterWasherApi
             Path: /api/chat
             Method: POST
+        FitCheck:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WinterWasherApi
+            Path: /api/fit-check
+            Method: POST
         Health:
           Type: HttpApi
           Properties:

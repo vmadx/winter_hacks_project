@@ -18,17 +18,17 @@ Open [http://localhost:8000](http://localhost:8000). Allow location access and u
    python -m pip install -r backend/requirements.txt
    ```
 
-2. In Amazon Bedrock in `ap-south-1`, enable access to **Amazon Nova Micro** (`amazon.nova-micro-v1:0`). The AWS account needs model access; there is no separate API key.
-3. Configure local AWS credentials with permission to invoke that model, then start the server with:
+2. In Amazon Bedrock in `ap-south-1`, enable access to **Amazon Nova Micro** (`amazon.nova-micro-v1:0`).
+3. Add local authentication to `backend/.env`. To use a Bedrock API key, paste the key after `AWS_BEARER_TOKEN_BEDROCK=`. Alternatively, configure AWS credentials with permission to invoke the model and use an AWS profile.
+4. Start the server with:
 
    ```powershell
-   $env:AWS_PROFILE = "winterwasher"
-   $env:AWS_DEFAULT_REGION = "ap-south-1"
-   $env:BEDROCK_MODEL_ID = "amazon.nova-micro-v1:0"
    python backend/local_server.py
    ```
 
-   Use your own configured profile name if it is not `winterwasher`. Restart the server after changing these variables. Without `BEDROCK_MODEL_ID`, chat uses a small deterministic plan summary; Bedrock configuration or invocation errors are returned rather than silently presented as AI answers.
+   `backend/local_server.py` reads `backend/.env` at startup; values already set in the process environment take precedence. `backend/.env` is git-ignored and must never be committed. For profile-based authentication instead of an API key, set `$env:AWS_PROFILE = "your-profile"` before starting the server. Restart the server after changing `.env`. Bedrock configuration or invocation errors are returned rather than silently presented as AI answers.
+
+   If Bedrock returns `ValidationException: Operation not allowed`, AWS documents this as an account security restriction; request model-invocation access from [AWS Support](https://repost.aws/knowledge-center/bedrock-invokemodel-api-error). This restriction cannot be corrected in the website or by changing the prompt.
 
 The backend is split into three focused modules: `backend/app.py` handles HTTP requests, `backend/planner.py` calculates drying plans, and `backend/assistant.py` manages the Strands agent and conversation context.
 
@@ -65,11 +65,11 @@ $distribution = aws cloudformation describe-stacks --stack-name winterwasher --q
 aws cloudfront create-invalidation --distribution-id $distribution --paths "/*"
 ```
 
-The weather is fetched from the browser using Open-Meteo's public Forecast and Air Quality APIs. Location is requested only after the user presses **Use my location**; after consent, coordinates are stored in that browser's local storage so a page refresh can restore the forecast. Browser notifications for the sunset reminder work only while the page is open and the user grants permission. Estimates are directional, not a guarantee: garment area, washer spin, rack spacing, and building ventilation all affect actual drying time.
+The weather is fetched from the browser using Open-Meteo's public Forecast and Air Quality APIs. Location is requested only after the user presses **Use my location**; after consent, coordinates are stored in that browser's local storage so a page refresh can restore the forecast. Browser notifications for the recommended bring-in cutoff work only while the page is open and the user grants permission. Estimates are directional, not a guarantee: garment area, washer spin, rack spacing, and building ventilation all affect actual drying time.
 
-The planner asks for the load's thickest item as a proxy instead of counting every garment. For an unlisted item, enter its name and thickness; GSM is optional, and `0` means unknown (the estimate then uses a general 350 GSM assumption). Choose when you plan to hang the laundry in the forecast location's local time. The dry-by estimate accumulates hourly forecast conditions from that time, including overnight, and reports a finish date/time when it falls within the forecast.
+The planner asks for the load's thickest item as a proxy instead of counting every garment. For an unlisted item, enter its name and thickness; GSM is optional, and `0` means unknown (the estimate then uses a general 350 GSM assumption). Choose when you plan to hang the laundry in the forecast location's local time; the input accepts minute-level times. The dry-by estimate accumulates hourly forecast conditions from that time, including overnight, and reports a finish date/time when it falls within the forecast. The latest outdoor bring-in cutoff is set before sunset using near-sunset temperature, humidity, and dew point; when the load is not expected to dry by then, the estimate switches to the selected indoor setup for the remaining drying time.
 
-The right-column fit check uses hourly temperature, overnight low, rain and wind telemetry to suggest practical layers. The optional workday description is saved in browser local storage and sent with fit-check/chat requests so the assistant can tailor advice; it is not persisted by the API. Bedrock generates the personalized suggestion when configured, and the fit-check endpoint returns an explicitly labeled forecast-only suggestion when no model is configured or available.
+The right-column fit check sends hourly temperature, overnight low, rain and wind telemetry, along with the optional workday description, to the Bedrock agent. The profile is saved in browser local storage and sent with fit-check/chat requests; it is not persisted by the API. The agent instructions require recommendations to be based on the provided conditions and profile, without fixed thresholds or canned outfit rules. When Bedrock or the API is unavailable, the page displays the available forecast readings and an explicit unavailable status; it does not generate a wardrobe recommendation from fallback rules.
 
 ## API
 

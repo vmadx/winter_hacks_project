@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f2eb">
-    <meta name="description" content="A thoughtful winter laundry drying planner powered by your local weather.">
+    <meta name="description" content="Local weather-aware laundry drying plans and daily wardrobe fit checks.">
     <title>WinterWasher — make the most of your wash day</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -104,7 +104,7 @@
               <div class="hang-time-row">
                 <label class="field-label" for="hang-time">When will you hang the laundry?</label>
                 <div class="hang-time-controls">
-                  <input id="hang-time" type="datetime-local" step="900" required>
+                  <input id="hang-time" type="datetime-local" step="60" required>
                   <button class="button button-outline button-small" id="hang-now" type="button">Now</button>
                 </div>
                 <p class="field-help">Times use <span id="hang-time-zone">your forecast location</span>. The estimate includes overnight conditions.</p>
@@ -130,7 +130,7 @@
               <div class="metric-card"><span>Estimated dry time</span><strong id="drying-time">—</strong><small>guided by the thickest item</small></div>
               <div class="metric-card"><span>Expected dry by</span><strong id="estimated-finish">—</strong><small id="finish-note">from your selected hang time</small></div>
               <div class="metric-card"><span>Best time to hang</span><strong id="best-window">—</strong><small id="window-quality">from your local forecast</small></div>
-              <div class="metric-card"><span>Bring it in by</span><strong id="bring-in-time">—</strong><small>before evening damp settles</small></div>
+              <div class="metric-card"><span>Bring it in (max)</span><strong id="bring-in-time">—</strong><small id="bring-in-note">latest optimal outdoor cutoff</small></div>
             </div>
             <div class="result-detail-grid">
               <article class="detail-card">
@@ -140,6 +140,7 @@
               <article class="detail-card weather-detail">
                 <div class="detail-title"><span>◌</span> Air &amp; conditions</div>
                 <p id="conditions"></p>
+                <p id="wind-summary" class="wind-summary" role="status"></p>
               </article>
             </div>
             <div class="advice-list" id="advice-list"></div>
@@ -155,7 +156,7 @@
               <ol class="day-list" id="day-list"></ol>
             </div>
             <div class="reminder-row">
-              <div><strong>Need a nudge before sunset?</strong><span>We’ll remind you 45 minutes before sunset while this page is open.</span></div>
+              <div><strong>Need a nudge before bringing it in?</strong><span>We’ll remind you at the recommended bring-in cutoff while this page is open.</span></div>
               <button class="button button-outline button-small" id="reminder-button" type="button">Set reminder</button>
             </div>
           </section>
@@ -166,7 +167,7 @@
             <div class="fit-check-heading">
               <div>
                 <div class="eyebrow">WEATHER, WORN WELL</div>
-                <h2 id="fit-check-title">Today’s fit check</h2>
+                <h2 id="fit-check-title">Fit Check Forecast</h2>
               </div>
               <span class="fit-check-icon" aria-hidden="true">✳</span>
             </div>

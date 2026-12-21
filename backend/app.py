@@ -8,6 +8,7 @@ from assistant import (
     BedrockInvocationError,
     generate_fit_check,
     generate_reply,
+    generate_wind_summary,
 )
 from planner import _build_result, _load_profile
 
@@ -45,7 +46,17 @@ def lambda_handler(event, context):
             raise ValueError("Request body must be a JSON object.")
 
         if path.endswith("/calculate"):
-            return _response(200, _build_result(payload.get("weather"), payload.get("load")))
+            result = _build_result(payload.get("weather"), payload.get("load"))
+            try:
+                result["wind_summary"] = generate_wind_summary(
+                    result["weather_summary"]["wind_context"]
+                )
+                result["wind_summary_error"] = None
+            except (BedrockConfigurationError, BedrockInvocationError) as error:
+                logger.warning("Bedrock wind summary unavailable: %s", error)
+                result["wind_summary"] = None
+                result["wind_summary_error"] = str(error)
+            return _response(200, result)
         if path.endswith("/fit-check"):
             weather = payload.get("weather")
             user_profile = payload.get("user_profile") or {}
@@ -98,7 +109,7 @@ def lambda_handler(event, context):
     except (ValueError, TypeError, json.JSONDecodeError) as error:
         return _response(400, {"error": str(error)})
     except (BedrockConfigurationError, BedrockInvocationError) as error:
-        logger.warning("Bedrock chat request failed: %s", error)
+        logger.warning("Bedrock request failed: %s", error)
         return _response(503, {"error": str(error)})
     except Exception:
         logger.exception("Unexpected WinterWasher API error")

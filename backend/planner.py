@@ -39,7 +39,7 @@ MAX_ESTIMATE_HOURS = 72
 DIRECTIONS = {"N": 0, "NE": 45, "E": 90, "SE": 135, "S": 180, "SW": 225, "W": 270, "NW": 315}
 THICKEST_ITEMS = {
     "lightweight_layer": {
-        "label": "Lightweight layer", "thickness_mm": 0.5, "gsm": 150,
+        "label": "Sports wear (moisture-wicking cloth)", "thickness_mm": 0.5, "gsm": 150,
         "area": 0.55, "retention": 0.35, "factor": 1.35,
     },
     "tshirt": {
@@ -181,17 +181,17 @@ def _wind_factor(wind_direction, balcony_direction):
     wind = _number(wind_direction)
     balcony = DIRECTIONS.get(str(balcony_direction or "").upper(), 180)
     if wind is None:
-        return 0.9, "Wind direction unavailable"
+        return 0.9
     # Wind direction is where the wind comes from; a breeze from behind the balcony flows outward.
     difference = abs((wind - (balcony + 180)) % 360)
     difference = min(difference, 360 - difference)
     if difference <= 45:
-        return 1.16, "Wind flows outward from your balcony"
+        return 1.16
     if difference <= 110:
-        return 1.04, "Cross-breeze gives the rack good airflow"
+        return 1.04
     if difference <= 145:
-        return 0.88, "Some breeze reaches the balcony"
-    return 0.72, "Wind is blowing into the balcony; airflow may be poor"
+        return 0.88
+    return 0.72
 
 
 def _hour_capacity(weather, index, load, balcony_direction, indoor_factor=1.0):
@@ -224,7 +224,7 @@ def _hour_capacity(weather, index, load, balcony_direction, indoor_factor=1.0):
     pressure_kpa = max(50, pressure) / 10
     cold_penalty = max(0.06, min(1.0, ((temp + 5) / 30) ** 1.7))
     cloud_factor = 1.0 if is_indoor else 0.7 + 0.3 * (1 - cloud / 100)
-    wind_multiplier = 1.0 if is_indoor else _wind_factor(wind_direction, balcony_direction)[0]
+    wind_multiplier = 1.0 if is_indoor else _wind_factor(wind_direction, balcony_direction)
     breeze = 0.95 if is_indoor else 0.7 + min(wind, 15) * 0.065
     rain_factor = 1.0 if is_indoor else 0.08 if rain >= 70 else max(0.2, 1 - rain / 100 * 0.75)
     capacity = (
@@ -269,7 +269,7 @@ def _format_hours(hours):
     return f"{whole} hr {minutes} min" if minutes else f"{whole} hours"
 
 
-def _forecast_drying_finish(weather, start, load, direction, indoor_factor):
+def _forecast_drying_finish(weather, start, load, direction, indoor_factor, bring_in_at=None):
     rows = _hourly_rows(weather)
     if not rows:
         raise ValueError("The forecast does not contain hourly data for the selected hang time.")
@@ -289,13 +289,25 @@ def _forecast_drying_finish(weather, start, load, direction, indoor_factor):
         interval_start = max(start, slot_start)
         if interval_start > covered_until:
             return None
-        capacity, _ = _hour_capacity(weather, index, load, direction, indoor_factor)
-        hours_available = (slot_end - interval_start).total_seconds() / 3600
-        if capacity > 0 and remaining <= capacity * hours_available:
-            hours_needed = remaining / capacity
-            finish = interval_start + timedelta(hours=hours_needed)
-            return (finish - start).total_seconds() / 3600, finish
-        remaining -= capacity * hours_available
+        if bring_in_at is None:
+            segments = [(interval_start, slot_end, indoor_factor)]
+        elif interval_start >= bring_in_at:
+            segments = [(interval_start, slot_end, indoor_factor)]
+        elif slot_end <= bring_in_at:
+            segments = [(interval_start, slot_end, 1.0)]
+        else:
+            segments = [
+                (interval_start, bring_in_at, 1.0),
+                (bring_in_at, slot_end, indoor_factor),
+            ]
+        for segment_start, segment_end, factor in segments:
+            capacity, _ = _hour_capacity(weather, index, load, direction, factor)
+            hours_available = (segment_end - segment_start).total_seconds() / 3600
+            if capacity > 0 and remaining <= capacity * hours_available:
+                hours_needed = remaining / capacity
+                finish = segment_start + timedelta(hours=hours_needed)
+                return (finish - start).total_seconds() / 3600, finish
+            remaining -= capacity * hours_available
         covered_until = slot_end
     return None
 
@@ -313,12 +325,32 @@ def _weather_summary(weather, day_key, load, direction):
     sunset = _at(daily.get("sunset"), daily_index) if daily_index is not None else None
     sunrise_dt = _date(sunrise)
     sunset_dt = _date(sunset)
+    sunset_weather = None
+    if sunset_dt and day_entries:
+        before_sunset = [
+            entry for entry in day_entries
+            if sunset_dt - timedelta(hours=2) <= entry[1] < sunset_dt
+        ]
+        sunset_entry = max(before_sunset, key=lambda entry: entry[1]) if before_sunset else min(
+            day_entries, key=lambda entry: abs((entry[1] - sunset_dt).total_seconds())
+        )
+        sunset_index = sunset_entry[0]
+        sunset_weather = {
+            "temperature_c": _number(_at(hourly.get("temperature_2m"), sunset_index)),
+            "relative_humidity_percent": _number(
+                _at(hourly.get("relative_humidity_2m"), sunset_index)
+            ),
+            "dew_point_c": _number(_at(hourly.get("dew_point_2m"), sunset_index)),
+        }
     day_start = datetime.fromisoformat(day_key)
     hang_after = max(
         day_start.replace(hour=10),
         sunrise_dt + timedelta(hours=2) if sunrise_dt else day_start.replace(hour=10),
     )
-    bring_in_dt = sunset_dt - timedelta(minutes=45) if sunset_dt else day_start.replace(hour=20)
+    bring_in_dt = (
+        sunset_dt - timedelta(minutes=_bring_in_buffer_minutes(sunset_weather))
+        if sunset_dt else day_start.replace(hour=20)
+    )
     entries = [
         (index, parsed) for index, parsed in day_entries
         if parsed >= hang_after and parsed + timedelta(hours=1) <= bring_in_dt
@@ -349,6 +381,24 @@ def _weather_summary(weather, day_key, load, direction):
     raw_capacity = sum(part[1] for part in window)
     best_start = window[0][3]
     best_end = window[-1][3] + timedelta(hours=1)
+    wind_context = {
+        "balcony_facing": direction,
+        "date": day_key,
+        "drying_window": {
+            "start": best_start.isoformat(),
+            "end": best_end.isoformat(),
+        },
+        "hourly_observations": [
+            {
+                "time": part[3].strftime("%H:%M"),
+                "wind_direction_from_degrees": _number(
+                    _at(hourly.get("wind_direction_10m"), part[2])
+                ),
+                "wind_speed_kmh": _number(_at(hourly.get("wind_speed_10m"), part[2])),
+            }
+            for part in window
+        ],
+    }
     uv_max = _number(_at(daily.get("uv_index_max"), daily_index), 0) if daily_index is not None else 0
     rain_max = _number(_at(daily.get("precipitation_probability_max"), daily_index), 0) if daily_index is not None else 0
     max_temp = _number(_at(daily.get("temperature_2m_max"), daily_index))
@@ -379,20 +429,16 @@ def _weather_summary(weather, day_key, load, direction):
     dew_values = [detail["dew"] for detail in window_details if detail["dew"] is not None]
     wind_values = [detail["wind"] for detail in window_details]
     frost = min_temp is not None and min_temp < 2
-    bring_in = None
-    if sunset_dt:
-        bring_in = (sunset_dt - timedelta(minutes=45)).isoformat()
     return {
         "date": day_key, "window_start": best_start.isoformat(), "window_end": best_end.isoformat(),
         "window_capacity": raw_capacity, "daily_capacity": sum(part[1] for part in scored),
         "window_hours": len(window),
-        "sunset": sunset, "sunrise": sunrise, "bring_in_at": bring_in,
+        "sunset": sunset, "sunrise": sunrise, "sunset_weather": sunset_weather,
         "daylight_window": daylight_window,
         "uv_max": uv_max, "rain_max": rain_max, "max_temp": max_temp,
         "min_temp": min_temp, "aqi": aqi, "pm25": pm25, "dew_close": dew_close,
-        "frost": frost, "wind_detail": _wind_factor(
-            _at(hourly.get("wind_direction_10m"), window[0][2]), direction
-        )[1],
+        "frost": frost,
+        "wind_context": wind_context,
         "cloud_cover": cloud_cover,
         "humidity_percent": sum(humidity_values) / len(humidity_values) if humidity_values else None,
         "dew_point_c": sum(dew_values) / len(dew_values) if dew_values else None,
@@ -401,6 +447,27 @@ def _weather_summary(weather, day_key, load, direction):
         "surface_pressure_hpa": _number(_at(hourly.get("surface_pressure"), window[0][2])),
         "window_average_capacity": best[0],
     }
+
+
+def _bring_in_buffer_minutes(sunset_weather):
+    if not isinstance(sunset_weather, dict):
+        return 90
+
+    risks = []
+    humidity = _number(sunset_weather.get("relative_humidity_percent"))
+    if humidity is not None:
+        risks.append(max(0, min(1, (humidity - 55) / 35)))
+    temperature = _number(sunset_weather.get("temperature_c"))
+    if temperature is not None:
+        risks.append(max(0, min(1, (18 - temperature) / 18)))
+    dew_point = _number(sunset_weather.get("dew_point_c"))
+    if temperature is not None and dew_point is not None:
+        risks.append(max(0, min(1, (4 - (temperature - dew_point)) / 4)))
+
+    if not risks:
+        return 90
+    risk = sum(risks) / len(risks)
+    return max(60, min(120, int(round((60 + 60 * risk) / 15) * 15)))
 
 
 def _plan_weather(weather, load, direction):
@@ -466,6 +533,17 @@ def _build_result(weather, load_data):
         outdoor_possible = False
     if current["rain_max"] >= 65:
         outdoor_possible = False
+    sunset_at = _date(current["sunset"])
+    bring_in = None
+    if sunset_at and outdoor_possible:
+        bring_in = (
+            sunset_at - timedelta(minutes=_bring_in_buffer_minutes(current["sunset_weather"]))
+        ).isoformat()
+        if hang_at and hang_at >= _date(bring_in):
+            outdoor_possible = False
+            bring_in = None
+    else:
+        outdoor_possible = False
     setup = str(load_data.get("indoor_setup") or "fan")
     if setup not in INDOOR_FACTORS:
         setup = "fan"
@@ -487,18 +565,6 @@ def _build_result(weather, load_data):
         "This uses forecast humidity as a proxy because indoor humidity isn’t measured; "
         "ventilate the room and leave space between items."
     )
-    bring_in = current["bring_in_at"]
-    if hang_at and bring_in and _date(bring_in) <= hang_at:
-        next_bring_in = next(
-            (
-                day["bring_in_at"] for day in days
-                if day["date"] > plan_date and day["bring_in_at"]
-                and _date(day["bring_in_at"]) > hang_at
-            ),
-            None,
-        )
-        if next_bring_in:
-            bring_in = next_bring_in
     if not outdoor_possible:
         verdict = {"type": "indoor", "label": "DRY INDOORS", "title": f"Give the indoors a go {plan_day_label}."}
         split = f"Skip outdoor drying {plan_day_label}. Move the whole load indoors {INDOOR_LABELS[setup]}; allow about {_format_hours(indoor_estimate)}."
@@ -524,8 +590,6 @@ def _build_result(weather, load_data):
         advice.append("Rain or drizzle is in the forecast; keep the rack indoors and ventilate the room.")
     if current["cloud_cover"] >= 90:
         advice.append("Thick cloud is expected through the best window, so indoor drying is the more reliable choice.")
-    if current["wind_detail"]:
-        advice.append(current["wind_detail"] + ".")
     colour = load_data.get("colour", "mixed")
     notes = str(load_data.get("notes") or "")
     notes_mark_colourfast = (
@@ -609,16 +673,66 @@ def _build_result(weather, load_data):
     if hang_at and load["thickest_item"]:
         hang_at = hang_at.replace(tzinfo=None)
         simulation = _forecast_drying_finish(
-            weather, hang_at, load, direction, 1.0 if outdoor_possible else indoor_factor
+            weather,
+            hang_at,
+            load,
+            direction,
+            indoor_factor,
+            _date(bring_in) if outdoor_possible and bring_in else None,
         )
         if simulation:
             estimated_hours, estimated_finish_at = simulation
             estimated_finish_label = _finish_label(estimated_finish_at)
+            if outdoor_possible and bring_in:
+                bring_in_at = _date(bring_in)
+                if estimated_finish_at > bring_in_at:
+                    indoor_finish_hours = (
+                        estimated_finish_at - bring_in_at
+                    ).total_seconds() / 3600
+                    split = (
+                        f"Bring the load indoors {INDOOR_LABELS[setup]} by "
+                        f"{_clock_label(bring_in)} at the latest, then finish indoors "
+                        f"for about {_format_hours(indoor_finish_hours)}."
+                    )
+                    verdict = {
+                        "type": "split",
+                        "label": "SPLIT PLAN",
+                        "title": "Finish drying indoors before evening damp settles.",
+                    }
+                else:
+                    split = (
+                        f"Expected dry by {_clock_label(estimated_finish_at.isoformat())}. "
+                        f"Bring the load indoors by {_clock_label(bring_in)} at the latest."
+                    )
+                    verdict = {
+                        "type": "outside",
+                        "label": "GOOD TO GO",
+                        "title": "The load should dry outdoors before the evening cutoff.",
+                    }
         else:
             estimated_hours = MAX_ESTIMATE_HOURS + 1
             estimated_finish_label = "Beyond the available forecast"
+            if outdoor_possible and bring_in:
+                split = (
+                    f"Bring the load indoors {INDOOR_LABELS[setup]} by "
+                    f"{_clock_label(bring_in)} at the latest. The remaining indoor dry time "
+                    "extends beyond the available forecast."
+                )
+                verdict = {
+                    "type": "split",
+                    "label": "SPLIT PLAN",
+                    "title": "Bring it indoors before the forecast runs out.",
+                }
     estimated_hours_capped = estimated_hours > MAX_ESTIMATE_HOURS
     estimated_hours = min(estimated_hours, MAX_ESTIMATE_HOURS)
+    if not outdoor_possible:
+        bring_in_note = "Keep drying indoors; no outdoor bring-in time is recommended."
+    elif estimated_finish_at and bring_in and estimated_finish_at > _date(bring_in):
+        bring_in_note = "Latest outdoor cutoff; finish drying indoors afterward."
+    elif not estimated_finish_at and estimated_finish_label == "Beyond the available forecast":
+        bring_in_note = "Latest outdoor cutoff; the forecast cannot estimate the indoor finish."
+    else:
+        bring_in_note = "Latest optimal outdoor time; bring it in sooner if dry."
     recommendation_days = 14 if load["bedsheets"] else 7
     future = [day for day in days if day["date"] > plan_date][:recommendation_days]
     recommendations = []
@@ -657,10 +771,13 @@ def _build_result(weather, load_data):
     for day in recommendations:
         del day["_rank"]
         day["is_best_day"] = day["date"] == best_recommendation_date
+    condition_parts = []
     if current["max_temp"] is not None and current["min_temp"] is not None:
-        conditions = f"{round(current['min_temp'])}–{round(current['max_temp'])}°C · UV {current['uv_max']:.0f} · {current['wind_detail'].lower()}"
-    else:
-        conditions = f"UV {current['uv_max']:.0f} · {current['wind_detail']}"
+        condition_parts.append(f"{round(current['min_temp'])}–{round(current['max_temp'])}°C")
+    condition_parts.append(f"UV {current['uv_max']:.0f}")
+    if current["wind_speed_kmh"] is not None:
+        condition_parts.append(f"Wind {current['wind_speed_kmh']:.0f} km/h")
+    conditions = " · ".join(condition_parts)
     if current["surface_pressure_hpa"] is not None:
         conditions += f" · {current['surface_pressure_hpa']:.0f} hPa"
     if _number(weather.get("elevation")) is not None:
@@ -685,6 +802,7 @@ def _build_result(weather, load_data):
         "estimated_finish_label": estimated_finish_label,
         "best_window": best_window,
         "bring_in_at": bring_in,
+        "bring_in_note": bring_in_note,
         "split_plan": split,
         "conditions": conditions,
         "indoor_estimate": indoor_text,
@@ -704,8 +822,8 @@ def _build_result(weather, load_data):
             "temperature_min_c": current["min_temp"],
             "temperature_max_c": current["max_temp"], "uv_max": current["uv_max"],
             "aqi": current["aqi"], "pm2_5": current["pm25"], "dew_close": current["dew_close"],
-            "wind_advice": current["wind_detail"],
             "wind_speed_kmh": current["wind_speed_kmh"],
+            "wind_context": current["wind_context"],
             "humidity_percent": current["humidity_percent"],
             "dew_point_c": current["dew_point_c"],
             "cloud_cover_percent": current["cloud_cover"],
